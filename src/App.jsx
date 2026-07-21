@@ -1,0 +1,737 @@
+import { useState, useEffect, useCallback } from "react";
+import {
+  G, G_DARK, G_LIGHT, ORANGE, RED, INK,
+  AREAS, PROBLEMS, ID_TYPES, pGet, kmBetween, nearestArea,
+  priceText, estPrice,
+  loadState, saveState, clearState, shrinkImage,
+} from "./data.js";
+import { hasSupabase } from "./supabase.js";
+import { dbLoad, dbUpsert, dbDelete, dbSubscribe } from "./store.js";
+import { Pin, Logo, Btn, Field, AreaSelect, Select, VerifiedBadge, StarPick, Card, Shell, IdSection } from "./components.jsx";
+import MapView from "./MapView.jsx";
+
+/* All layout components are imported from module scope — nothing is
+   defined inside App, so inputs keep focus while typing. */
+
+const saved = loadState();
+
+export default function App() {
+  const [lang, setLang] = useState(saved?.lang ?? "en");
+  const t = useCallback((en, am) => (lang === "am" && am ? am : en), [lang]);
+  const pName = (id) => (lang === "am" ? pGet(id).am : pGet(id).en);
+
+  const [view, setView] = useState("landing");
+  const [user, setUser] = useState(saved?.user ?? null);
+  const [mechanics, setMechanics] = useState(saved?.mechanics ?? []);
+  const [requests, setRequests] = useState(saved?.requests ?? []);
+  const [history, setHistory] = useState(saved?.history ?? []);
+
+  /* driver flow */
+  const [problem, setProblem] = useState(null);
+  const [driverPos, setDriverPos] = useState(saved?.driverPos ?? { ...AREAS.Bole });
+  const [gpsMsg, setGpsMsg] = useState("");
+  const [note, setNote] = useState("");
+  const [photo, setPhoto] = useState(null);
+  const [lockedMech, setLockedMech] = useState(null);
+  const [active, setActive] = useState(null);
+  const [payOpen, setPayOpen] = useState(false);
+  const [paid, setPaid] = useState(null);
+  const [rated, setRated] = useState(false);
+  const [rateDriver, setRateDriver] = useState(null);
+
+  /* auth form */
+  const [form, setForm] = useState({ name: "", phone: "", email: "" });
+  const [idType, setIdType] = useState("national");
+  const [idNumber, setIdNumber] = useState("");
+  const [idPhoto, setIdPhoto] = useState(null);
+  const [mechPrices, setMechPrices] = useState({});
+  const [mechNeg, setMechNeg] = useState({});
+  const [towPerKm, setTowPerKm] = useState("100");
+  const [license, setLicense] = useState(false);
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+
+  const driverArea = nearestArea(driverPos);
+
+  /* persist locally (offline cache / demo mode) */
+  useEffect(() => {
+    saveState({ lang, user, mechanics, requests, history, driverPos });
+  }, [lang, user, mechanics, requests, history, driverPos]);
+
+  /* Supabase: load shared data on start + live-sync every change from
+     every device (new mechanics, new requests, status updates, ratings) */
+  useEffect(() => {
+    if (!hasSupabase) return;
+    let mounted = true;
+    dbLoad().then((d) => {
+      if (!mounted || !d) return;
+      setMechanics(d.mechanics);
+      setRequests(d.requests);
+      setHistory(d.jobs);
+    });
+    const off = dbSubscribe((table, type, row, oldId) => {
+      const apply = (setter) =>
+        setter((list) => {
+          if (type === "DELETE") return list.filter((x) => x.id !== oldId);
+          if (!row) return list;
+          const i = list.findIndex((x) => x.id === row.id);
+          if (i === -1) return [row, ...list];
+          const copy = [...list];
+          copy[i] = row;
+          return copy;
+        });
+      if (table === "mechanics") apply(setMechanics);
+      if (table === "requests") apply(setRequests);
+      if (table === "jobs") apply(setHistory);
+    });
+    return () => { mounted = false; off(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* geolocation */
+  const useGPS = () => {
+    if (!navigator.geolocation) { setGpsMsg(t("GPS not supported on this device", "GPS አይደገፍም")); return; }
+    setGpsMsg(t("Locating…", "በመፈለግ ላይ…"));
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        const pos = { lat: p.coords.latitude, lng: p.coords.longitude };
+        /* keep demo sensible: if user is far from Addis, keep pin but tell them */
+        setDriverPos(pos);
+        setGpsMsg(t("Location set from GPS ✓", "ቦታ ከGPS ተቀምጧል ✓"));
+      },
+      () => setGpsMsg(t("Couldn't get GPS — tap the map to set your location", "GPS አልተገኘም — ካርታውን ይንኩ")),
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
+  const readFile = (setter) => async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try { setter(await shrinkImage(f)); } catch { /* unreadable file — ignore */ }
+  };
+
+  const resetAuthForm = () => {
+    setForm({ name: "", phone: "", email: "" });
+    setIdType("national"); setIdNumber(""); setIdPhoto(null);
+    setMechPrices({}); setMechNeg({}); setTowPerKm("100"); setLicense(false);
+  };
+
+  const logout = () => { setUser(null); setActive(null); setView("landing"); };
+  const shellProps = {
+    user, lang, t,
+    onLang: () => setLang(lang === "en" ? "am" : "en"),
+    onLogo: () => setView(user ? (user.role === "mechanic" ? "mechHome" : "driverProblem") : "landing"),
+    onLogout: logout,
+  };
+
+  /* live tracking simulation */
+  useEffect(() => {
+    if (view !== "driverTrack" || !active) return;
+    if (active.status === "broadcast") {
+      const id = setTimeout(() => {
+        const near = [...mechanics].sort((a, b) => kmBetween(a.pos, driverPos) - kmBetween(b.pos, driverPos))[0];
+        setActive((a) => (near ? { ...a, mech: near, status: "accepted" } : { ...a, status: "nomech" }));
+      }, 2600);
+      return () => clearTimeout(id);
+    }
+    if (active.status === "requested") {
+      const id = setTimeout(() => setActive((a) => ({ ...a, status: "accepted" })), 2200);
+      return () => clearTimeout(id);
+    }
+    if (active.status === "accepted") {
+      const id = setTimeout(() => setActive((a) => ({ ...a, status: "otw", progress: 0 })), 1800);
+      return () => clearTimeout(id);
+    }
+    if (active.status === "otw") {
+      const iv = setInterval(() => {
+        setActive((a) => {
+          const pr = Math.min(1, (a.progress || 0) + 0.012);
+          return { ...a, progress: pr, status: pr >= 1 ? "arrived" : "otw" };
+        });
+      }, 100);
+      return () => clearInterval(iv);
+    }
+  }, [view, active?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ═══ LANDING ═══ */
+  if (view === "landing")
+    return (
+      <div className="min-h-screen bg-white flex flex-col" style={{ fontFamily: "system-ui, sans-serif" }}>
+        <header className="p-5 flex justify-between items-center">
+          <Logo small />
+          <button onClick={() => setLang(lang === "en" ? "am" : "en")} className="text-xs font-bold px-2.5 py-1 rounded-full border-2" style={{ borderColor: G, color: G }}>
+            {lang === "en" ? "አማርኛ" : "English"}
+          </button>
+        </header>
+        <main className="flex-1 flex flex-col items-center justify-center px-6 text-center">
+          <Pin size={104} />
+          <h1 className="mt-3 text-5xl font-extrabold tracking-tight" style={{ color: G }}>GetMech</h1>
+          <p className="mt-2 text-gray-500 text-lg">{t("a mechanic, on the way", "መካኒክ፣ በመንገድ ላይ")}</p>
+          <p className="mt-5 max-w-md text-sm text-gray-600">
+            {t("Car trouble? We connect you with a trusted, verified mechanic near you — and you can watch them arrive live on the map.",
+               "የመኪና ችግር? በአቅራቢያዎ ካለ የተረጋገጠ መካኒክ ጋር እናገናኝዎታለን — በካርታ ላይ በቀጥታ ሲመጡ ይመልከቱ።")}
+          </p>
+          <div className="mt-8 flex flex-col sm:flex-row gap-3 w-full max-w-sm">
+            <Btn full onClick={() => { resetAuthForm(); setView("driverAuth"); }}>🚗 {t("I need a mechanic", "መካኒክ እፈልጋለሁ")}</Btn>
+            <Btn full variant="outline" onClick={() => { resetAuthForm(); setView("mechAuth"); }}>🔧 {t("I'm a mechanic", "መካኒክ ነኝ")}</Btn>
+          </div>
+          {user && (
+            <button className="mt-4 text-sm font-semibold" style={{ color: G }}
+              onClick={() => setView(user.role === "mechanic" ? "mechHome" : "driverProblem")}>
+              → {t("Continue as", "ቀጥል እንደ")} {user.name}
+            </button>
+          )}
+          <div className="mt-8 flex gap-5 text-xs text-gray-400">
+            <span>✓ {t("Verified mechanics", "የተረጋገጡ መካኒኮች")}</span>
+            <span>📍 {t("Live map tracking", "ቀጥታ ካርታ ክትትል")}</span>
+            <span>💳 Telebirr · CBE Birr</span>
+          </div>
+        </main>
+        <footer className="py-5 text-center text-xs text-gray-400">
+          GetMech · Addis Ababa, Ethiopia ·{" "}
+          <button className="underline" onClick={() => { clearState(); window.location.reload(); }}>{t("Reset demo data", "ዳታ አጽዳ")}</button>
+        </footer>
+      </div>
+    );
+
+  /* ═══ DRIVER AUTH ═══ */
+  if (view === "driverAuth")
+    return (
+      <Shell {...shellProps}>
+        <Card title={t("Sign up as a driver", "እንደ አሽከርካሪ ይመዝገቡ")} subtitle={t("Your info is shared only with the mechanic you choose.", "መረጃዎ ለመረጡት መካኒክ ብቻ ይጋራል።")}>
+          <Field label={t("Full name", "ሙሉ ስም")} placeholder="Meron Abebe" value={form.name} onChange={set("name")} autoComplete="name" />
+          <Field label={t("Phone number", "ስልክ ቁጥር")} placeholder="+251 9X XXX XXXX" value={form.phone} onChange={set("phone")} inputMode="tel" autoComplete="tel" />
+          <Field label={t("Email", "ኢሜይል")} placeholder="you@example.com" type="email" value={form.email} onChange={set("email")} autoComplete="email" />
+          <p className="text-[11px] text-gray-400 -mt-1 mb-3">{t("Provide at least one: phone or email — so your mechanic can reach you.", "ቢያንስ አንዱን ያስገቡ፦ ስልክ ወይም ኢሜይል።")}</p>
+          <IdSection t={t} lang={lang} idTypes={ID_TYPES} idType={idType} setIdType={setIdType}
+            idNumber={idNumber} setIdNumber={setIdNumber} onIdPhoto={readFile(setIdPhoto)} idPhoto={idPhoto} />
+          <Btn full disabled={!form.name || (!form.phone && !form.email) || !idNumber} onClick={() => {
+            setUser({ role: "driver", ...form, idType, idNumber, idPhoto });
+            setProblem(null); setActive(null); setLockedMech(null); setPaid(null); setRated(false);
+            setView("driverProblem");
+          }}>{t("Continue", "ቀጥል")}</Btn>
+        </Card>
+      </Shell>
+    );
+
+  /* ═══ MECHANIC AUTH ═══ */
+  if (view === "mechAuth")
+    return (
+      <Shell {...shellProps}>
+        <Card title={t("Sign up as a mechanic", "እንደ መካኒክ ይመዝገቡ")} subtitle={t("Set your prices — drivers see them before choosing you.", "ዋጋዎን ያስቀምጡ — አሽከርካሪዎች አስቀድመው ያዩታል።")}>
+          <Field label={t("Full name", "ሙሉ ስም")} placeholder="Dawit Bekele" value={form.name} onChange={set("name")} autoComplete="name" />
+          <Field label={t("Phone number", "ስልክ ቁጥር")} placeholder="+251 9X XXX XXXX" value={form.phone} onChange={set("phone")} inputMode="tel" autoComplete="tel" />
+          <Field label={t("Email", "ኢሜይል")} placeholder="you@example.com" type="email" value={form.email} onChange={set("email")} autoComplete="email" />
+          <p className="text-[11px] text-gray-400 -mt-1 mb-3">{t("Provide at least one: phone or email — drivers use it to reach you.", "ቢያንስ አንዱን ያስገቡ፦ ስልክ ወይም ኢሜይል።")}</p>
+          <AreaSelect label={t("Your base area", "መነሻ አካባቢዎ")} value={form.area ?? "Bole"} onChange={(a) => setForm({ ...form, area: a })} />
+          <IdSection t={t} lang={lang} idTypes={ID_TYPES} idType={idType} setIdType={setIdType}
+            idNumber={idNumber} setIdNumber={setIdNumber} onIdPhoto={readFile(setIdPhoto)} idPhoto={idPhoto} />
+
+          <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: G_DARK }}>
+            {t("Services, prices (ETB) & negotiable", "አገልግሎቶች እና ዋጋ (ብር)")}
+          </div>
+          <div className="grid grid-cols-2 gap-2 mb-3">
+            {PROBLEMS.map((p) => (
+              <div key={p.id} className="text-xs border-2 rounded-xl p-2" style={{ borderColor: "#E3EFEA" }}>
+                <span className="text-gray-600 font-semibold">{p.icon} {pName(p.id)}</span>
+                <input type="number" placeholder="ETB" value={mechPrices[p.id] || ""}
+                  onChange={(e) => setMechPrices({ ...mechPrices, [p.id]: e.target.value })}
+                  className="mt-1 w-full rounded-lg border-2 px-2 py-1.5" style={{ borderColor: "#CFE5DD" }} />
+                <label className="flex items-center gap-1 mt-1 text-[10px] text-gray-500">
+                  <input type="checkbox" checked={!!mechNeg[p.id]} onChange={(e) => setMechNeg({ ...mechNeg, [p.id]: e.target.checked })} />
+                  {t("negotiable", "ሊደራደር")}
+                </label>
+                {p.id === "towing" && (
+                  <div className="flex items-center gap-1 mt-1">
+                    <span className="text-[10px] text-gray-500">+ETB/km</span>
+                    <input type="number" value={towPerKm} onChange={(e) => setTowPerKm(e.target.value)}
+                      className="w-14 rounded border px-1 py-0.5" style={{ borderColor: "#CFE5DD" }} />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-xl p-3 mb-4 text-xs" style={{ background: G_LIGHT }}>
+            <div className="font-bold mb-1" style={{ color: G_DARK }}>🛠 {t("Get the Verified badge", "የተረጋገጠ ባጅ ያግኙ")}</div>
+            <p className="text-gray-600 mb-2">{t("Upload your trade license. Verified mechanics get 3× more jobs.", "የንግድ ፍቃድዎን ይስቀሉ።")}</p>
+            <input type="file" accept="image/*,.pdf" onChange={(e) => setLicense(!!e.target.files[0])} className="text-xs" />
+            {license && <div className="mt-1 font-semibold" style={{ color: G }}>✓ {t("Uploaded — pending review", "ተሰቅሏል — በግምገማ ላይ")}</div>}
+          </div>
+
+          <Btn full disabled={!form.name || (!form.phone && !form.email) || !idNumber} onClick={() => {
+            const services = {};
+            Object.entries(mechPrices).forEach(([k, v]) => { if (v) services[k] = Number(v); });
+            const area = form.area ?? "Bole";
+            const me = {
+              id: Date.now(), name: form.name, phone: form.phone, email: form.email, area,
+              pos: { lat: AREAS[area].lat + 0.001, lng: AREAS[area].lng + 0.001 },
+              rating: 5.0, jobs: 0, verified: false, licensePending: license,
+              idType, idNumber, towPerKm: Number(towPerKm) || 100, services, neg: mechNeg,
+            };
+            setMechanics([me, ...mechanics]);
+            dbUpsert("mechanics", me);
+            setUser({ role: "mechanic", ...me });
+            setView("mechHome");
+          }}>{t("Go to my dashboard", "ወደ ዳሽቦርዴ")}</Btn>
+        </Card>
+      </Shell>
+    );
+
+  /* ═══ DRIVER: PROBLEM + LOCATION + SOS + HISTORY ═══ */
+  if (view === "driverProblem") {
+    const myHistory = history.filter((h) => h.driverPhone === user.phone);
+    const lastMech = myHistory[0] && mechanics.find((m) => m.id === myHistory[0].mechId);
+    return (
+      <Shell {...shellProps}>
+        <h2 className="text-2xl font-extrabold mb-1" style={{ color: INK }}>
+          {t("What's the problem", "ችግሩ ምንድን ነው")}, {user.name.split(" ")[0]}?
+        </h2>
+        <p className="text-sm text-gray-500 mb-4">{t("Pick the closest match, or hit SOS in an emergency.", "የሚቀርበውን ይምረጡ ወይም ለአደጋ SOS ይጫኑ።")}</p>
+
+        <button onClick={() => {
+          setProblem("idk");
+          setActive({ id: Date.now(), sos: true, mech: null, status: "broadcast", progress: 0, problem: "idk", price: null });
+          setPaid(null); setRated(false);
+          const req = { id: Date.now(), driver: user.name, phone: user.phone, email: user.email, problem: "idk", area: driverArea, note: "🚨 SOS", time: t("just now", "አሁን"), status: "open", sos: true };
+          setRequests([req, ...requests]);
+          dbUpsert("requests", req);
+          setView("driverTrack");
+        }}
+          className="w-full mb-4 rounded-2xl p-4 text-white font-extrabold text-lg flex items-center justify-center gap-2 animate-pulse"
+          style={{ background: RED }}>
+          🚨 {t("SOS — alert ALL nearby mechanics", "SOS — ሁሉንም መካኒኮች አስጠንቅቅ")}
+        </button>
+
+        {lockedMech && (
+          <div className="mb-4 rounded-2xl p-3 text-sm flex items-center justify-between" style={{ background: "#FDF0EA" }}>
+            <span>🔧 {t("Requesting your mechanic:", "የእርስዎ መካኒክ:")} <b>{lockedMech.name}</b></span>
+            <button className="text-xs font-bold" style={{ color: ORANGE }} onClick={() => setLockedMech(null)}>✕</button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          {PROBLEMS.map((p) => (
+            <button key={p.id} onClick={() => { setProblem(p.id); setPhoto(null); setNote(""); setView("driverMechanics"); }}
+              className="rounded-2xl border-2 p-4 text-left transition-all hover:-translate-y-0.5 hover:shadow-lg"
+              style={{ borderColor: p.id === "idk" ? ORANGE : "#CFE5DD", background: p.id === "idk" ? "#FDF0EA" : "white" }}>
+              <div className="text-3xl">{p.icon}</div>
+              <div className="font-bold mt-2 text-sm" style={{ color: INK }}>{pName(p.id)}</div>
+              <div className="text-xs text-gray-500 mt-0.5">{lang === "am" ? p.dam : p.den}</div>
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-6 flex items-center justify-between flex-wrap gap-2">
+          <h3 className="font-extrabold" style={{ color: INK }}>📍 {t("Your location", "ቦታዎ")} · <span style={{ color: G }}>{driverArea}</span></h3>
+          <Btn sm variant="outline" onClick={useGPS}>🛰 {t("Use my GPS", "GPS ተጠቀም")}</Btn>
+        </div>
+        {gpsMsg && <p className="text-xs mt-1" style={{ color: G_DARK }}>{gpsMsg}</p>}
+        <p className="text-xs text-gray-500 mt-1 mb-2">{t("Tap anywhere on the map to move your pin.", "ፒንዎን ለማንቀሳቀስ ካርታውን ይንኩ።")}</p>
+        <MapView driverPos={driverPos} mechanics={mechanics} onPick={setDriverPos} height={300} />
+
+        {myHistory.length > 0 && (
+          <div className="mt-7">
+            <h3 className="font-extrabold mb-2" style={{ color: INK }}>🕘 {t("My job history", "የስራ ታሪኬ")}</h3>
+            {lastMech && (
+              <button onClick={() => setLockedMech(lastMech)}
+                className="mb-2 text-xs font-bold px-3 py-1.5 rounded-full text-white" style={{ background: G }}>
+                ↺ {t("Request my mechanic again", "መካኒኬን እንደገና ጠይቅ")} — {lastMech.name}
+              </button>
+            )}
+            {myHistory.map((h) => (
+              <div key={h.id} className="bg-white border-2 rounded-xl p-3 mb-2 text-sm flex justify-between items-center" style={{ borderColor: "#E3EFEA" }}>
+                <div>
+                  <b>{pGet(h.problem).icon} {pName(h.problem)}</b> · {h.mechName}
+                  <div className="text-xs text-gray-500">{h.date} · {h.pay}</div>
+                </div>
+                <div className="text-right">
+                  <div className="font-bold" style={{ color: G }}>{h.price} ETB</div>
+                  <div className="text-amber-500 text-xs">{"★".repeat(h.rating)}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Shell>
+    );
+  }
+
+  /* ═══ DRIVER: PICK MECHANIC ═══ */
+  if (view === "driverMechanics") {
+    const list = mechanics
+      .filter((m) => (problem === "idk" ? true : m.services[problem] != null))
+      .filter((m) => (lockedMech ? m.id === lockedMech.id : true))
+      .map((m) => ({ ...m, dist: kmBetween(m.pos, driverPos) }))
+      .sort((a, b) => a.dist - b.dist || b.rating - a.rating);
+    return (
+      <Shell {...shellProps}>
+        <button className="text-sm mb-3 font-semibold" style={{ color: G }} onClick={() => setView("driverProblem")}>← {t("Change problem", "ችግር ቀይር")}</button>
+        <h2 className="text-2xl font-extrabold" style={{ color: INK }}>{pGet(problem).icon} {pName(problem)} · {driverArea}</h2>
+        <p className="text-sm text-gray-500 mb-3">{t("Closest mechanics first. Prices in ETB.", "በቅርበት ቅደም ተከተል። ዋጋ በብር።")}</p>
+
+        <label className="block mb-2">
+          <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: G_DARK }}>{t("Describe it (optional)", "ይግለጹት (አማራጭ)")}</span>
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("e.g. near Edna Mall, rear-left tire", "ለምሳሌ፦ ኤድና ሞል አጠገብ")}
+            className="mt-1 w-full rounded-xl border-2 px-4 py-2.5 text-sm outline-none" style={{ borderColor: "#CFE5DD" }} />
+        </label>
+
+        <div className="mb-4 rounded-xl border-2 border-dashed p-3 text-xs" style={{ borderColor: problem === "idk" ? ORANGE : "#CFE5DD", background: problem === "idk" ? "#FDF0EA" : "white" }}>
+          <div className="font-bold mb-1" style={{ color: INK }}>📷 {t("Add a photo", "ፎቶ ጨምር")} {problem === "idk" && <span style={{ color: ORANGE }}>· {t("recommended!", "ይመከራል!")}</span>}</div>
+          <p className="text-gray-500 mb-2">{t("Snap the warning light or damage — mechanics can quote before driving out.", "የማስጠንቀቂያ መብራቱን ወይም ጉዳቱን ፎቶ ያንሱ።")}</p>
+          <input type="file" accept="image/*" onChange={readFile(setPhoto)} />
+          {photo && <img src={photo} alt="problem" className="mt-2 rounded-lg max-h-32" />}
+        </div>
+
+        <div className="space-y-3">
+          {list.map((m) => (
+            <div key={m.id} className="rounded-2xl border-2 p-4 bg-white" style={{ borderColor: m.dist < 2 ? G : "#E3EFEA" }}>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <div className="w-11 h-11 rounded-full flex items-center justify-center text-white font-bold shrink-0" style={{ background: G }}>
+                  {m.name.split(" ").map((n) => n[0]).join("")}
+                </div>
+                <div className="flex-1">
+                  <div className="font-bold flex items-center flex-wrap" style={{ color: INK }}>
+                    {m.name}
+                    {m.verified && <VerifiedBadge t={t} />}
+                    {m.dist < 2 && <span className="ml-1.5 text-[10px] px-2 py-0.5 rounded-full text-white" style={{ background: ORANGE }}>{t("nearby", "በአቅራቢያ")}</span>}
+                  </div>
+                  <div className="text-xs text-gray-500">
+                    📍 {m.area} · <b>{m.dist} {t("km", "ኪ.ሜ")}</b> · <span className="text-amber-500">★ {m.rating}</span> · {m.jobs} {t("jobs", "ስራዎች")}
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="font-extrabold text-lg leading-tight" style={{ color: G }}>
+                    {priceText(m, problem, t)} <span className="text-xs font-semibold text-gray-400">ETB</span>
+                  </div>
+                  {problem === "towing" && m.services.towing != null && <div className="text-[11px] text-gray-400">≈ {estPrice(m, problem, m.dist)} ETB {t("to you", "ለእርስዎ")}</div>}
+                  {m.neg?.[problem] && <div className="text-[11px]" style={{ color: ORANGE }}>{t("negotiable", "ሊደራደር")}</div>}
+                  {problem === "idk" && <div className="text-[11px] text-gray-400">{t("diagnosis fee", "የምርመራ ክፍያ")}</div>}
+                </div>
+                <Btn onClick={() => {
+                  setActive({ id: Date.now(), sos: false, mech: m, status: "requested", progress: 0, problem, price: estPrice(m, problem, m.dist), note });
+                  setPaid(null); setRated(false);
+                  const req = { id: Date.now(), driver: user.name, phone: user.phone, email: user.email, problem, area: driverArea, note: note || "—", time: t("just now", "አሁን"), status: "open", sos: false, photoUrl: photo };
+                  setRequests([req, ...requests]);
+                  dbUpsert("requests", req);
+                  setLockedMech(null);
+                  setView("driverTrack");
+                }}>{t("Request", "ጠይቅ")}</Btn>
+              </div>
+            </div>
+          ))}
+          {list.length === 0 && (
+            <div className="text-sm text-gray-500 p-6 text-center border-2 border-dashed rounded-2xl">
+              {mechanics.length === 0
+                ? t("No mechanics have registered on GetMech yet. Check back soon — or know a mechanic? Tell them to sign up!", "እስካሁን የተመዘገበ መካኒክ የለም። በቅርቡ ይመለሱ!")
+                : t('No mechanics offer this service yet. Try "I don\'t know" — any mechanic can diagnose it.', "ይህን አገልግሎት የሚሰጥ መካኒክ የለም። «አላውቅም» ይሞክሩ።")}
+            </div>
+          )}
+        </div>
+      </Shell>
+    );
+  }
+
+  /* ═══ DRIVER: LIVE TRACKING ═══ */
+  if (view === "driverTrack" && active) {
+    const st = active.status;
+    const m = active.mech;
+    const dist = m ? kmBetween(m.pos, driverPos) : 0;
+    const etaMin = m ? Math.max(1, Math.round((dist / 30) * 60 * (1 - (active.progress || 0)))) : null;
+    const steps = [
+      { id: "requested", en: "Requested", am: "ተጠይቋል" },
+      { id: "accepted", en: "Accepted", am: "ተቀብሏል" },
+      { id: "otw", en: "On the way", am: "በመንገድ ላይ" },
+      { id: "arrived", en: "Arrived", am: "ደርሷል" },
+      { id: "done", en: "Done", am: "ተጠናቋል" },
+    ];
+    const stepIdx = st === "broadcast" ? 0 : steps.findIndex((s) => s.id === st);
+
+    return (
+      <Shell {...shellProps}>
+        {st === "nomech" ? (
+          <div className="text-center rounded-3xl p-8 mt-4" style={{ background: "#FFF7E8" }}>
+            <div className="text-5xl">😕</div>
+            <h2 className="text-xl font-extrabold mt-2" style={{ color: INK }}>{t("No mechanics available yet", "እስካሁን መካኒክ የለም")}</h2>
+            <p className="text-sm text-gray-600 mt-1 mb-4">{t("No mechanics have registered on GetMech in your area yet. Please try again later or call a garage directly.", "በአካባቢዎ የተመዘገበ መካኒክ የለም። እባክዎ ቆይተው ይሞክሩ።")}</p>
+            <Btn variant="outline" full onClick={() => { setActive(null); setView("driverProblem"); }}>{t("Back", "ተመለስ")}</Btn>
+          </div>
+        ) : st === "broadcast" ? (
+          <div className="text-center rounded-3xl p-6 mt-4" style={{ background: "#FDECEC" }}>
+            <div className="text-5xl animate-pulse">🚨</div>
+            <h2 className="text-xl font-extrabold mt-2" style={{ color: RED }}>{t("Alerting all mechanics near", "ማስጠንቀቂያ በመላክ ላይ")} {driverArea}…</h2>
+            <p className="text-sm text-gray-600 mt-1 mb-4">{t("The first available mechanic will take your job.", "የመጀመሪያው ነጻ መካኒክ ስራዎን ይወስዳል።")}</p>
+            <MapView driverPos={driverPos} mechanics={mechanics} height={260} />
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center gap-1 mb-4 mt-2">
+              {steps.map((s, i) => (
+                <div key={s.id} className="flex-1 text-center">
+                  <div className="h-1.5 rounded-full mb-1" style={{ background: i <= stepIdx ? G : "#D8E4DE" }} />
+                  <span className="text-[10px] font-semibold" style={{ color: i <= stepIdx ? G_DARK : "#9CBFB0" }}>{t(s.en, s.am)}</span>
+                </div>
+              ))}
+            </div>
+
+            <MapView driverPos={driverPos} mechanics={mechanics} activeMech={m}
+              progress={st === "otw" ? active.progress : st === "arrived" || st === "done" ? 1 : 0} height={300} zoom={14} />
+
+            <div className="mt-3 bg-white rounded-3xl border-2 p-4" style={{ borderColor: "#E3EFEA" }}>
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-full flex items-center justify-center text-white font-bold" style={{ background: G }}>
+                  {m.name.split(" ").map((n) => n[0]).join("")}
+                </div>
+                <div className="flex-1">
+                  <div className="font-extrabold" style={{ color: INK }}>{m.name}{m.verified && <VerifiedBadge t={t} />}</div>
+                  <div className="text-xs text-gray-500">★ {m.rating} · {m.jobs} {t("jobs", "ስራዎች")} · {dist} {t("km away", "ኪ.ሜ ርቀት")}</div>
+                </div>
+                {m.phone ? (
+                  <a href={`tel:${m.phone.replace(/\s/g, "")}`} className="font-extrabold text-sm px-3 py-2 rounded-xl text-white" style={{ background: ORANGE }}>📞 {t("Call", "ደውል")}</a>
+                ) : m.email ? (
+                  <a href={`mailto:${m.email}`} className="font-extrabold text-sm px-3 py-2 rounded-xl text-white" style={{ background: ORANGE }}>✉️ {t("Email", "ኢሜይል")}</a>
+                ) : null}
+              </div>
+
+              <div className="mt-3 rounded-2xl p-3 text-sm" style={{ background: G_LIGHT }}>
+                {st === "requested" && <>⏳ {t("Waiting for the mechanic to accept…", "መካኒኩ እስኪቀበል በመጠበቅ ላይ…")}</>}
+                {st === "accepted" && <>✅ {t("Accepted! Getting ready to leave…", "ተቀብሏል! ለመነሳት በመዘጋጀት ላይ…")}</>}
+                {st === "otw" && <>🔧 <b>{m.name.split(" ")[0]}</b> {t("is on the way", "በመንገድ ላይ ነው")} — <b>{etaMin} {t("min", "ደቂቃ")}</b> {t("away", "ይቀራል")}</>}
+                {st === "arrived" && <>📍 <b>{m.name.split(" ")[0]}</b> {t("has arrived!", "ደርሷል!")}</>}
+                {st === "done" && <>🎉 {t("Job completed", "ስራው ተጠናቋል")}</>}
+              </div>
+
+              {active.price != null && (
+                <div className="mt-2 text-sm flex justify-between px-1">
+                  <span className="text-gray-500">{pGet(active.problem).icon} {pName(active.problem)}</span>
+                  <b style={{ color: G }}>{active.price} ETB{m.neg?.[active.problem] ? ` · ${t("negotiable", "ሊደራደር")}` : ""}</b>
+                </div>
+              )}
+
+              {st === "arrived" && !paid && (
+                <div className="mt-3"><Btn full variant="orange" onClick={() => setPayOpen(true)}>💳 {t("Job done — pay now", "ተጠናቋል — ክፈል")}</Btn></div>
+              )}
+
+              {paid && !rated && (
+                <div className="mt-4 text-center">
+                  <div className="font-bold mb-1" style={{ color: INK }}>{t("Rate", "ደረጃ ስጥ")} {m.name.split(" ")[0]}</div>
+                  <div className="flex justify-center">
+                    <StarPick onChange={(n) => {
+                      setRated(true);
+                      let updatedMech = null;
+                      const nextMechs = mechanics.map((x) => {
+                        if (x.id !== m.id) return x;
+                        updatedMech = { ...x, rating: Math.round(((x.rating * x.jobs + n) / (x.jobs + 1)) * 10) / 10, jobs: x.jobs + 1 };
+                        return updatedMech;
+                      });
+                      setMechanics(nextMechs);
+                      if (updatedMech) dbUpsert("mechanics", updatedMech);
+                      const job = { id: Date.now(), driverPhone: user.phone, driverName: user.name, mechId: m.id, mechName: m.name, problem: active.problem, price: active.price ?? "—", rating: n, pay: paid, date: new Date().toLocaleDateString() };
+                      setHistory([job, ...history]);
+                      dbUpsert("jobs", job);
+                    }} />
+                  </div>
+                </div>
+              )}
+              {rated && (
+                <div className="mt-4 text-center">
+                  <div className="text-2xl">🙏</div>
+                  <p className="text-sm text-gray-600">{t("Thanks! Saved to your job history.", "አመሰግናለሁ! በታሪክዎ ተቀምጧል።")}</p>
+                  <div className="mt-3"><Btn full variant="outline" onClick={() => { setActive(null); setPaid(null); setRated(false); setView("driverProblem"); }}>
+                    {t("Back to home", "ወደ መነሻ")}</Btn></div>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {payOpen && (
+          <div className="fixed inset-0 bg-black/40 flex items-end sm:items-center justify-center z-[2000] p-4" onClick={() => setPayOpen(false)}>
+            <div className="bg-white rounded-3xl p-6 w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
+              <h3 className="font-extrabold text-lg" style={{ color: INK }}>💳 {t("Pay", "ክፈል")} {active.price ?? "—"} ETB</h3>
+              <p className="text-xs text-gray-500 mb-4">{t("Includes 10% GetMech service fee.", "10% የGetMech አገልግሎት ክፍያ ያካትታል።")}</p>
+              {[["Telebirr", "📱"], ["CBE Birr", "🏦"], [t("Cash to mechanic", "ጥሬ ገንዘብ"), "💵"]].map(([pm, ic]) => (
+                <button key={pm} onClick={() => { setPaid(pm); setPayOpen(false); setActive({ ...active, status: "done" }); }}
+                  className="w-full mb-2 rounded-xl border-2 p-3 font-bold text-left hover:shadow-md transition-all" style={{ borderColor: "#CFE5DD", color: INK }}>
+                  {ic} {pm}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </Shell>
+    );
+  }
+
+  /* ═══ MECHANIC DASHBOARD ═══ */
+  if (view === "mechHome") {
+    const mine = mechanics.find((m) => m.id === user.id) || user;
+    const sorted = [...requests].sort((a, b) => (b.sos ? 1 : 0) - (a.sos ? 1 : 0));
+    const myHistory = history.filter((h) => h.mechId === user.id);
+    return (
+      <Shell {...shellProps}>
+        {!mine.verified && (
+          <div className="mb-4 rounded-2xl p-3 text-xs flex items-center gap-2" style={{ background: "#FFF7E8" }}>
+            🪪 <span>{mine.licensePending
+              ? t("Your license is under review — the Verified badge unlocks after approval.", "ፍቃድዎ በግምገማ ላይ ነው።")
+              : t("Upload your trade license to get the Verified badge (3× more jobs).", "የንግድ ፍቃድዎን ይስቀሉ።")}</span>
+          </div>
+        )}
+
+        <h2 className="text-2xl font-extrabold" style={{ color: INK }}>{t("Requests near", "ጥያቄዎች በ")} {mine.area}</h2>
+        <p className="text-sm text-gray-500 mb-3">{t("Accept a request to see the driver's contact info.", "የአሽከርካሪውን መረጃ ለማየት ስራውን ይቀበሉ።")}</p>
+        <div className="mb-4"><MapView driverPos={mine.pos} mechanics={mechanics} height={240} /></div>
+
+        <div className="space-y-3 mb-8">
+          {sorted.length === 0 && (
+            <div className="text-sm text-gray-500 p-6 text-center border-2 border-dashed rounded-2xl">
+              {t("No requests yet. When a driver nearby asks for help, it will appear here.", "እስካሁን ጥያቄ የለም። አሽከርካሪ እርዳታ ሲጠይቅ እዚህ ይታያል።")}
+            </div>
+          )}
+          {sorted.map((r) => {
+            const rPos = AREAS[r.area] ?? mine.pos;
+            const d = kmBetween(rPos, mine.pos);
+            const isMine = r.by === user.id;
+            return (
+              <div key={r.id} className={`rounded-2xl border-2 p-4 bg-white ${r.sos && r.status === "open" ? "animate-pulse" : ""}`}
+                style={{ borderColor: r.sos && r.status === "open" ? RED : d < 2 ? G : "#E3EFEA" }}>
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex-1">
+                    <div className="font-bold" style={{ color: r.sos ? RED : INK }}>
+                      {r.sos && "🚨 SOS · "}{pGet(r.problem).icon} {pName(r.problem)}
+                    </div>
+                    <div className="text-xs text-gray-500">📍 {r.area} · {d} {t("km", "ኪ.ሜ")} · {r.time} · "{r.note}"</div>
+                    {r.photoUrl && <img src={r.photoUrl} alt="" className="mt-2 rounded-lg max-h-24" />}
+                  </div>
+                  {r.status === "open" ? (
+                    <Btn variant={r.sos ? "red" : "orange"} onClick={() => {
+                      const updated = { ...r, status: "accepted", by: user.id, stage: "accepted" };
+                      setRequests(requests.map((x) => x.id === r.id ? updated : x));
+                      dbUpsert("requests", updated);
+                    }}>
+                      {r.sos ? t("Respond to SOS", "ለSOS ምላሽ") : t("Accept job", "ስራ ተቀበል")}
+                    </Btn>
+                  ) : isMine ? (
+                    <div className="text-right">
+                      <div className="text-sm bg-green-50 rounded-xl px-4 py-2 mb-2">
+                        <div className="font-bold" style={{ color: G_DARK }}>{r.driver}</div>
+                        {r.phone && <a href={`tel:${r.phone.replace(/\s/g, "")}`} className="font-extrabold block" style={{ color: ORANGE }}>{r.phone}</a>}
+                        {r.email && <a href={`mailto:${r.email}`} className="font-semibold block text-xs" style={{ color: ORANGE }}>✉️ {r.email}</a>}
+                      </div>
+                      <div className="flex gap-1 justify-end">
+                        {r.stage === "accepted" && <Btn sm onClick={() => {
+                          const updated = { ...r, stage: "otw" };
+                          setRequests(requests.map((x) => x.id === r.id ? updated : x));
+                          dbUpsert("requests", updated);
+                        }}>🚗 {t("On my way", "በመንገድ ላይ")}</Btn>}
+                        {r.stage === "otw" && <Btn sm onClick={() => {
+                          const updated = { ...r, stage: "arrived" };
+                          setRequests(requests.map((x) => x.id === r.id ? updated : x));
+                          dbUpsert("requests", updated);
+                        }}>📍 {t("Arrived", "ደርሻለሁ")}</Btn>}
+                        {r.stage === "arrived" && <Btn sm variant="orange" onClick={() => {
+                          setRequests(requests.filter((x) => x.id !== r.id));
+                          dbDelete("requests", r.id);
+                          setRateDriver(r);
+                        }}>✅ {t("Complete", "ጨርስ")}</Btn>}
+                      </div>
+                    </div>
+                  ) : (
+                    <span className="text-xs text-gray-400 font-semibold">{t("Taken by another mechanic", "በሌላ መካኒክ ተይዟል")}</span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {rateDriver && (
+          <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[2000] p-4">
+            <div className="bg-white rounded-3xl p-6 w-full max-w-sm text-center">
+              <h3 className="font-extrabold" style={{ color: INK }}>{t("Rate driver", "አሽከርካሪውን ደረጃ ስጥ")} {rateDriver.driver}</h3>
+              <p className="text-xs text-gray-500 mb-2">{t("Ratings keep the platform safe for both sides.", "ደረጃዎች መድረኩን ደህንነቱ የተጠበቀ ያደርጋሉ።")}</p>
+              <div className="flex justify-center">
+                <StarPick onChange={(n) => {
+                  const job = { id: Date.now(), driverPhone: rateDriver.phone, driverName: rateDriver.driver, mechId: user.id, mechName: user.name, problem: rateDriver.problem, price: "—", rating: n, pay: "—", date: new Date().toLocaleDateString() };
+                  setHistory([job, ...history]);
+                  dbUpsert("jobs", job);
+                  setRateDriver(null);
+                }} />
+              </div>
+            </div>
+          </div>
+        )}
+
+        <h3 className="text-lg font-extrabold mb-2" style={{ color: INK }}>💰 {t("My services & prices", "አገልግሎቶቼ እና ዋጋዎቼ")}</h3>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-8">
+          {PROBLEMS.map((p) => (
+            <div key={p.id} className="text-xs bg-white border-2 rounded-xl p-3" style={{ borderColor: "#E3EFEA" }}>
+              <span className="text-gray-600 font-semibold">{p.icon} {pName(p.id)}</span>
+              <div className="flex items-center gap-1 mt-1">
+                <input type="number" placeholder="—" value={mine.services[p.id] ?? ""}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    let updatedMe = null;
+                    const next = mechanics.map((mm) => {
+                      if (mm.id !== user.id) return mm;
+                      const s = { ...mm.services };
+                      if (v) s[p.id] = Number(v); else delete s[p.id];
+                      updatedMe = { ...mm, services: s };
+                      return updatedMe;
+                    });
+                    setMechanics(next);
+                    if (updatedMe) dbUpsert("mechanics", updatedMe);
+                  }}
+                  className="w-full rounded-lg border px-2 py-1.5" style={{ borderColor: "#CFE5DD" }} />
+                <span className="text-gray-400">ETB</span>
+              </div>
+              <label className="flex items-center gap-1 mt-1 text-[10px] text-gray-500">
+                <input type="checkbox" checked={!!mine.neg?.[p.id]}
+                  onChange={(e) => {
+                    let updatedMe = null;
+                    const next = mechanics.map((mm) => {
+                      if (mm.id !== user.id) return mm;
+                      updatedMe = { ...mm, neg: { ...mm.neg, [p.id]: e.target.checked } };
+                      return updatedMe;
+                    });
+                    setMechanics(next);
+                    if (updatedMe) dbUpsert("mechanics", updatedMe);
+                  }} />
+                {t("negotiable", "ሊደራደር")}
+              </label>
+              {p.id === "towing" && mine.services.towing != null && (
+                <div className="flex items-center gap-1 mt-1">
+                  <span className="text-[10px] text-gray-500">+ETB/{t("km", "ኪ.ሜ")}</span>
+                  <input type="number" value={mine.towPerKm}
+                    onChange={(e) => {
+                      let updatedMe = null;
+                      const next = mechanics.map((mm) => {
+                        if (mm.id !== user.id) return mm;
+                        updatedMe = { ...mm, towPerKm: Number(e.target.value) || 0 };
+                        return updatedMe;
+                      });
+                      setMechanics(next);
+                      if (updatedMe) dbUpsert("mechanics", updatedMe);
+                    }}
+                    className="w-14 rounded border px-1 py-0.5" style={{ borderColor: "#CFE5DD" }} />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {myHistory.length > 0 && (
+          <>
+            <h3 className="text-lg font-extrabold mb-2" style={{ color: INK }}>🕘 {t("Completed jobs", "የተጠናቀቁ ስራዎች")}</h3>
+            {myHistory.map((h) => (
+              <div key={h.id} className="bg-white border-2 rounded-xl p-3 mb-2 text-sm flex justify-between" style={{ borderColor: "#E3EFEA" }}>
+                <div><b>{pGet(h.problem).icon} {pName(h.problem)}</b> · {h.driverName}<div className="text-xs text-gray-500">{h.date}</div></div>
+                <div className="text-amber-500 text-xs self-center">{"★".repeat(h.rating)}</div>
+              </div>
+            ))}
+          </>
+        )}
+      </Shell>
+    );
+  }
+
+  return null;
+}
