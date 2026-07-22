@@ -1,11 +1,11 @@
 /* GetMech data, constants, and persistence */
 
-export const G = "#1B7A5E";
-export const G_DARK = "#14604A";
-export const G_LIGHT = "#E6F2EE";
-export const ORANGE = "#D65A2A";
-export const RED = "#C93A2B";
-export const INK = "#22312C";
+export const G = "var(--g)";
+export const G_DARK = "var(--g-dark)";
+export const G_LIGHT = "var(--g-light)";
+export const ORANGE = "var(--orange)";
+export const RED = "var(--red)";
+export const INK = "var(--ink)";
 
 /* Real Addis Ababa coordinates */
 export const AREAS = {
@@ -61,6 +61,16 @@ export const ID_TYPES = [
 /* No fake seed data — the platform starts empty and fills up as real
    drivers and mechanics register. */
 
+/* Form validation */
+export function isValidPhone(phone) {
+  const cleaned = phone.replace(/[\s-]/g, "");
+  // Ethiopian mobile numbers: +2519XXXXXXXX, 2519XXXXXXXX, or 09XXXXXXXX (9 or 7 series)
+  return /^(\+251|251|0)[79]\d{8}$/.test(cleaned);
+}
+export function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
 /* Price helpers */
 export function priceText(m, problem, t) {
   const p = m.services[problem];
@@ -99,23 +109,62 @@ export function clearState() {
 
 /* Shrink an uploaded image before storing (max 800px, JPEG 70%) so ID
    and problem photos stay small enough for the database and realtime. */
+/* Thrown when an uploaded photo fails a basic sanity check (blank,
+   too small, or unreadable). Caught by callers to show a message —
+   this does NOT verify a document is a genuine/real ID, only that
+   it's a real, non-blank photo of *something*. Actual document
+   authenticity still needs a human reviewer (see the admin panel)
+   or a paid ID-verification service (e.g. Smile ID, Onfido). */
+export class ImageQualityError extends Error {}
+
 export function shrinkImage(file, maxDim = 800, quality = 0.7) {
   return new Promise((resolve, reject) => {
+    if (!file.type.startsWith("image/")) {
+      reject(new ImageQualityError("Please upload an image file (JPG or PNG)."));
+      return;
+    }
+    if (file.size < 8000) {
+      reject(new ImageQualityError("That file is too small to be a real photo — please upload a clear photo of the document."));
+      return;
+    }
     const r = new FileReader();
     r.onload = () => {
       const img = new Image();
       img.onload = () => {
+        if (img.width < 300 || img.height < 200) {
+          reject(new ImageQualityError("That image is too low-resolution — please upload a clearer photo."));
+          return;
+        }
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
         const c = document.createElement("canvas");
         c.width = Math.round(img.width * scale);
         c.height = Math.round(img.height * scale);
-        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        const ctx = c.getContext("2d");
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+
+        // Reject near-blank / single-color images (e.g. a screenshot of a
+        // blank screen, or an all-white/black placeholder) using a quick
+        // grayscale variance check over the downsized image.
+        const { data } = ctx.getImageData(0, 0, c.width, c.height);
+        let sum = 0, sumSq = 0;
+        const n = data.length / 4;
+        for (let i = 0; i < data.length; i += 4) {
+          const gray = (data[i] + data[i + 1] + data[i + 2]) / 3;
+          sum += gray; sumSq += gray * gray;
+        }
+        const mean = sum / n;
+        const variance = sumSq / n - mean * mean;
+        if (variance < 60) {
+          reject(new ImageQualityError("That image looks blank or a single flat color — please upload an actual photo of the document."));
+          return;
+        }
+
         resolve(c.toDataURL("image/jpeg", quality));
       };
-      img.onerror = reject;
+      img.onerror = () => reject(new ImageQualityError("Couldn't read that file as an image."));
       img.src = r.result;
     };
-    r.onerror = reject;
+    r.onerror = () => reject(new ImageQualityError("Couldn't read that file."));
     r.readAsDataURL(file);
   });
 }

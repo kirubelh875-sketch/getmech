@@ -2,12 +2,12 @@ import { useState, useEffect, useCallback } from "react";
 import {
   G, G_DARK, G_LIGHT, ORANGE, RED, INK,
   AREAS, PROBLEMS, ID_TYPES, pGet, kmBetween, nearestArea,
-  priceText, estPrice,
-  loadState, saveState, clearState, shrinkImage,
+  priceText, estPrice, isValidPhone, isValidEmail,
+  loadState, saveState, clearState, shrinkImage, ImageQualityError,
 } from "./data.js";
-import { hasSupabase } from "./supabase.js";
-import { dbLoad, dbUpsert, dbDelete, dbSubscribe } from "./store.js";
-import { Pin, Logo, Btn, Field, AreaSelect, Select, VerifiedBadge, StarPick, Card, Shell, IdSection } from "./components.jsx";
+import { supabase, hasSupabase } from "./supabase.js";
+import { dbLoad, dbUpsert, dbDelete, dbSubscribe, dbLoadMechanicIds, dbLoadAllMechanicIds, dbUpsertMechanicId, dbLoadMechanicByOwner } from "./store.js";
+import { Pin, Logo, Btn, Field, AreaSelect, Select, VerifiedBadge, StarPick, Card, Shell, IdSection, ThemeToggle, TermsCheckbox } from "./components.jsx";
 import MapView from "./MapView.jsx";
 
 /* All layout components are imported from module scope — nothing is
@@ -48,7 +48,47 @@ export default function App() {
   const [mechNeg, setMechNeg] = useState({});
   const [towPerKm, setTowPerKm] = useState("100");
   const [license, setLicense] = useState(false);
+  const [licenseDoc, setLicenseDoc] = useState(null);
+  const [agreedTerms, setAgreedTerms] = useState(false);
+  const [mechPassword, setMechPassword] = useState("");
+  const [mechLoginEmail, setMechLoginEmail] = useState("");
+  const [mechLoginPassword, setMechLoginPassword] = useState("");
+  const [mechLoginError, setMechLoginError] = useState("");
+  const [mechLoginBusy, setMechLoginBusy] = useState(false);
+  const [mechBusy, setMechBusy] = useState(false);
+  const [adminMechIds, setAdminMechIds] = useState({}); // { [mechId]: {idType, idNumber, idPhoto, licenseDoc} }
+  const [formErrors, setFormErrors] = useState({});
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+
+  /* Validate the shared auth form (name / phone / email / ID number).
+     Returns an errors object; empty object means the form is valid. */
+  const validateAuthForm = (role) => {
+    const errs = {};
+    if (!form.name.trim()) errs.name = t("Name is required", "ስም ያስፈልጋል");
+    if (!form.phone.trim() && !form.email.trim()) {
+      errs.phone = t("Enter a phone number or email", "ስልክ ወይም ኢሜይል ያስገቡ");
+    } else {
+      if (form.phone.trim() && !isValidPhone(form.phone)) {
+        errs.phone = t("Enter a valid Ethiopian phone number, e.g. 0912345678", "ትክክለኛ ስልክ ቁጥር ያስገቡ፣ ለምሳሌ 0912345678");
+      }
+      if (form.email.trim() && !isValidEmail(form.email)) {
+        errs.email = t("Enter a valid email address", "ትክክለኛ ኢሜይል ያስገቡ");
+      }
+    }
+    if (!idNumber.trim()) errs.idNumber = t("ID number is required", "የመታወቂያ ቁጥር ያስፈልጋል");
+    if (!agreedTerms) errs.terms = t("You must agree to the Terms of Service to continue", "ለመቀጠል የአጠቃቀም ደንቦችን መስማማት አለብዎት");
+    // Mechanics get a real login (needed so they can prove ownership of
+    // their listing and log back in later) whenever Supabase is connected.
+    if (role === "mechanic" && hasSupabase) {
+      if (!form.email.trim() || !isValidEmail(form.email)) {
+        errs.email = t("A valid email is required to create your mechanic account", "የመካኒክ መለያ ለመክፈት ትክክለኛ ኢሜይል ያስፈልጋል");
+      }
+      if (!mechPassword || mechPassword.length < 8) {
+        errs.mechPassword = t("Choose a password with at least 8 characters", "ቢያንስ 8 ፊደላት ያለው የይለፍ ቃል ይምረጡ");
+      }
+    }
+    return errs;
+  };
 
   const driverArea = nearestArea(driverPos);
 
@@ -86,6 +126,82 @@ export default function App() {
     return () => { mounted = false; off(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /* ═══ Admin (hidden, auth-gated) ═══ */
+  const [adminSession, setAdminSession] = useState(null);
+  const [adminEmail, setAdminEmail] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
+  const [adminError, setAdminError] = useState("");
+  const [adminBusy, setAdminBusy] = useState(false);
+
+  useEffect(() => {
+    // Visiting getmech.vercel.app/#admin opens the hidden admin login.
+    // Nothing in the normal UI links here.
+    if (window.location.hash === "#admin") setView("adminLogin");
+    if (!hasSupabase) return;
+    supabase.auth.getSession().then(({ data }) => {
+      if (data.session) {
+        setAdminSession(data.session);
+        if (window.location.hash === "#admin") setView("admin");
+      }
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      setAdminSession(session);
+    });
+    return () => sub.subscription.unsubscribe();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!adminSession) return;
+    dbLoadAllMechanicIds().then((rows) => {
+      const map = {};
+      for (const r of rows) map[r.id] = r;
+      setAdminMechIds(map);
+    });
+  }, [adminSession]);
+
+  const adminLogin = async () => {
+    setAdminError(""); setAdminBusy(true);
+    const { data, error } = await supabase.auth.signInWithPassword({ email: adminEmail, password: adminPassword });
+    setAdminBusy(false);
+    if (error) { setAdminError(error.message); return; }
+    setAdminSession(data.session);
+    setAdminPassword("");
+    setView("admin");
+  };
+  const adminLogout = async () => {
+    await supabase.auth.signOut();
+    setAdminSession(null);
+    setView("landing");
+  };
+  const setMechVerified = (m, verified) => {
+    const updated = { ...m, verified, licensePending: false };
+    setMechanics(mechanics.map((x) => (x.id === m.id ? updated : x)));
+    dbUpsert("mechanics", updated);
+  };
+
+  const mechLogin = async () => {
+    setMechLoginError(""); setMechLoginBusy(true);
+    const { data, error } = await supabase.auth.signInWithPassword({ email: mechLoginEmail, password: mechLoginPassword });
+    if (error) { setMechLoginBusy(false); setMechLoginError(error.message); return; }
+    const ownerId = data.user.id;
+    const mech = await dbLoadMechanicByOwner(ownerId);
+    if (!mech) {
+      setMechLoginBusy(false);
+      setMechLoginError(t("No mechanic profile found for this account.", "ለዚህ መለያ የመካኒክ መገለጫ አልተገኘም።"));
+      return;
+    }
+    const privateIds = await dbLoadMechanicIds(mech.id);
+    setMechLoginBusy(false);
+    setMechanics((prev) => {
+      const i = prev.findIndex((x) => x.id === mech.id);
+      if (i === -1) return [mech, ...prev];
+      const copy = [...prev]; copy[i] = mech; return copy;
+    });
+    setUser({ role: "mechanic", ...mech, ...(privateIds || {}) });
+    setMechLoginEmail(""); setMechLoginPassword("");
+    setView("mechHome");
+  };
+
   /* geolocation */
   const useGPS = () => {
     if (!navigator.geolocation) { setGpsMsg(t("GPS not supported on this device", "GPS አይደገፍም")); return; }
@@ -102,16 +218,26 @@ export default function App() {
     );
   };
 
-  const readFile = (setter) => async (e) => {
+  const readFile = (setter, errorKey) => async (e) => {
     const f = e.target.files[0];
     if (!f) return;
-    try { setter(await shrinkImage(f)); } catch { /* unreadable file — ignore */ }
+    try {
+      setter(await shrinkImage(f));
+      if (errorKey) setFormErrors((prev) => ({ ...prev, [errorKey]: undefined }));
+    } catch (err) {
+      if (errorKey) {
+        setFormErrors((prev) => ({ ...prev, [errorKey]: err instanceof ImageQualityError ? err.message : "Couldn't read that file." }));
+      }
+      e.target.value = "";
+    }
   };
 
   const resetAuthForm = () => {
     setForm({ name: "", phone: "", email: "" });
     setIdType("national"); setIdNumber(""); setIdPhoto(null);
-    setMechPrices({}); setMechNeg({}); setTowPerKm("100"); setLicense(false);
+    setMechPrices({}); setMechNeg({}); setTowPerKm("100"); setLicense(false); setLicenseDoc(null);
+    setAgreedTerms(false); setMechPassword(""); setMechLoginError("");
+    setFormErrors({});
   };
 
   const logout = () => { setUser(null); setActive(null); setView("landing"); };
@@ -157,9 +283,12 @@ export default function App() {
       <div className="min-h-screen bg-white flex flex-col" style={{ fontFamily: "system-ui, sans-serif" }}>
         <header className="p-5 flex justify-between items-center">
           <Logo small />
-          <button onClick={() => setLang(lang === "en" ? "am" : "en")} className="text-xs font-bold px-2.5 py-1 rounded-full border-2" style={{ borderColor: G, color: G }}>
-            {lang === "en" ? "አማርኛ" : "English"}
-          </button>
+          <div className="flex items-center gap-2">
+            <ThemeToggle />
+            <button onClick={() => setLang(lang === "en" ? "am" : "en")} className="text-xs font-bold px-2.5 py-1 rounded-full border-2" style={{ borderColor: G, color: G }}>
+              {lang === "en" ? "አማርኛ" : "English"}
+            </button>
+          </div>
         </header>
         <main className="flex-1 flex flex-col items-center justify-center px-6 text-center">
           <Pin size={104} />
@@ -173,6 +302,11 @@ export default function App() {
             <Btn full onClick={() => { resetAuthForm(); setView("driverAuth"); }}>🚗 {t("I need a mechanic", "መካኒክ እፈልጋለሁ")}</Btn>
             <Btn full variant="outline" onClick={() => { resetAuthForm(); setView("mechAuth"); }}>🔧 {t("I'm a mechanic", "መካኒክ ነኝ")}</Btn>
           </div>
+          {hasSupabase && (
+            <button className="mt-3 text-xs underline text-gray-400" onClick={() => { resetAuthForm(); setView("mechLogin"); }}>
+              {t("Already a registered mechanic? Log in", "ቀድሞ የተመዘገቡ መካኒክ ነዎት? ይግቡ")}
+            </button>
+          )}
           {user && (
             <button className="mt-4 text-sm font-semibold" style={{ color: G }}
               onClick={() => setView(user.role === "mechanic" ? "mechHome" : "driverProblem")}>
@@ -197,13 +331,17 @@ export default function App() {
     return (
       <Shell {...shellProps}>
         <Card title={t("Sign up as a driver", "እንደ አሽከርካሪ ይመዝገቡ")} subtitle={t("Your info is shared only with the mechanic you choose.", "መረጃዎ ለመረጡት መካኒክ ብቻ ይጋራል።")}>
-          <Field label={t("Full name", "ሙሉ ስም")} placeholder="Meron Abebe" value={form.name} onChange={set("name")} autoComplete="name" />
-          <Field label={t("Phone number", "ስልክ ቁጥር")} placeholder="+251 9X XXX XXXX" value={form.phone} onChange={set("phone")} inputMode="tel" autoComplete="tel" />
-          <Field label={t("Email", "ኢሜይል")} placeholder="you@example.com" type="email" value={form.email} onChange={set("email")} autoComplete="email" />
+          <Field label={t("Full name", "ሙሉ ስም")} placeholder="Meron Abebe" value={form.name} onChange={set("name")} autoComplete="name" error={formErrors.name} />
+          <Field label={t("Phone number", "ስልክ ቁጥር")} placeholder="+251 9X XXX XXXX" value={form.phone} onChange={set("phone")} inputMode="tel" autoComplete="tel" error={formErrors.phone} />
+          <Field label={t("Email", "ኢሜይል")} placeholder="you@example.com" type="email" value={form.email} onChange={set("email")} autoComplete="email" error={formErrors.email} />
           <p className="text-[11px] text-gray-400 -mt-1 mb-3">{t("Provide at least one: phone or email — so your mechanic can reach you.", "ቢያንስ አንዱን ያስገቡ፦ ስልክ ወይም ኢሜይል።")}</p>
           <IdSection t={t} lang={lang} idTypes={ID_TYPES} idType={idType} setIdType={setIdType}
-            idNumber={idNumber} setIdNumber={setIdNumber} onIdPhoto={readFile(setIdPhoto)} idPhoto={idPhoto} />
-          <Btn full disabled={!form.name || (!form.phone && !form.email) || !idNumber} onClick={() => {
+            idNumber={idNumber} setIdNumber={setIdNumber} onIdPhoto={readFile(setIdPhoto, "idPhoto")} idPhoto={idPhoto} error={formErrors.idNumber} photoError={formErrors.idPhoto} />
+          <TermsCheckbox t={t} checked={agreedTerms} onChange={setAgreedTerms} error={formErrors.terms} />
+          <Btn full disabled={!form.name || (!form.phone && !form.email) || !idNumber || !agreedTerms} onClick={() => {
+            const errs = validateAuthForm("driver");
+            if (Object.keys(errs).length) { setFormErrors(errs); return; }
+            setFormErrors({});
             setUser({ role: "driver", ...form, idType, idNumber, idPhoto });
             setProblem(null); setActive(null); setLockedMech(null); setPaid(null); setRated(false);
             setView("driverProblem");
@@ -217,24 +355,36 @@ export default function App() {
     return (
       <Shell {...shellProps}>
         <Card title={t("Sign up as a mechanic", "እንደ መካኒክ ይመዝገቡ")} subtitle={t("Set your prices — drivers see them before choosing you.", "ዋጋዎን ያስቀምጡ — አሽከርካሪዎች አስቀድመው ያዩታል።")}>
-          <Field label={t("Full name", "ሙሉ ስም")} placeholder="Dawit Bekele" value={form.name} onChange={set("name")} autoComplete="name" />
-          <Field label={t("Phone number", "ስልክ ቁጥር")} placeholder="+251 9X XXX XXXX" value={form.phone} onChange={set("phone")} inputMode="tel" autoComplete="tel" />
-          <Field label={t("Email", "ኢሜይል")} placeholder="you@example.com" type="email" value={form.email} onChange={set("email")} autoComplete="email" />
+          <Field label={t("Full name", "ሙሉ ስም")} placeholder="Dawit Bekele" value={form.name} onChange={set("name")} autoComplete="name" error={formErrors.name} />
+          <Field label={t("Phone number", "ስልክ ቁጥር")} placeholder="+251 9X XXX XXXX" value={form.phone} onChange={set("phone")} inputMode="tel" autoComplete="tel" error={formErrors.phone} />
+          <Field label={t("Email", "ኢሜይል")} placeholder="you@example.com" type="email" value={form.email} onChange={set("email")} autoComplete="email" error={formErrors.email} />
+          {hasSupabase && (
+            <>
+              <Field label={t("Password", "የይለፍ ቃል")} placeholder={t("At least 8 characters", "ቢያንስ 8 ፊደላት")} type="password" value={mechPassword} onChange={(e) => setMechPassword(e.target.value)} autoComplete="new-password" error={formErrors.mechPassword} />
+              <p className="text-[11px] text-gray-400 -mt-1 mb-3">
+                {t("This creates your mechanic account so you can log back in from any device.", "ይህ ከየትኛውም መሳሪያ መልሰው እንዲገቡ የመካኒክ መለያዎን ይፈጥራል።")}{" "}
+                <button type="button" className="underline font-semibold" style={{ color: G }} onClick={() => { resetAuthForm(); setView("mechLogin"); }}>
+                  {t("Already have an account? Log in", "መለያ አለዎት? ይግቡ")}
+                </button>
+              </p>
+            </>
+          )}
           <p className="text-[11px] text-gray-400 -mt-1 mb-3">{t("Provide at least one: phone or email — drivers use it to reach you.", "ቢያንስ አንዱን ያስገቡ፦ ስልክ ወይም ኢሜይል።")}</p>
           <AreaSelect label={t("Your base area", "መነሻ አካባቢዎ")} value={form.area ?? "Bole"} onChange={(a) => setForm({ ...form, area: a })} />
           <IdSection t={t} lang={lang} idTypes={ID_TYPES} idType={idType} setIdType={setIdType}
-            idNumber={idNumber} setIdNumber={setIdNumber} onIdPhoto={readFile(setIdPhoto)} idPhoto={idPhoto} />
+            idNumber={idNumber} setIdNumber={setIdNumber} onIdPhoto={readFile(setIdPhoto, "idPhoto")} idPhoto={idPhoto} error={formErrors.idNumber} photoError={formErrors.idPhoto} />
+          <TermsCheckbox t={t} checked={agreedTerms} onChange={setAgreedTerms} error={formErrors.terms} />
 
           <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: G_DARK }}>
             {t("Services, prices (ETB) & negotiable", "አገልግሎቶች እና ዋጋ (ብር)")}
           </div>
           <div className="grid grid-cols-2 gap-2 mb-3">
             {PROBLEMS.map((p) => (
-              <div key={p.id} className="text-xs border-2 rounded-xl p-2" style={{ borderColor: "#E3EFEA" }}>
+              <div key={p.id} className="text-xs border-2 rounded-xl p-2" style={{ borderColor: "var(--border)" }}>
                 <span className="text-gray-600 font-semibold">{p.icon} {pName(p.id)}</span>
                 <input type="number" placeholder="ETB" value={mechPrices[p.id] || ""}
                   onChange={(e) => setMechPrices({ ...mechPrices, [p.id]: e.target.value })}
-                  className="mt-1 w-full rounded-lg border-2 px-2 py-1.5" style={{ borderColor: "#CFE5DD" }} />
+                  className="mt-1 w-full rounded-lg border-2 px-2 py-1.5" style={{ borderColor: "var(--border-soft)" }} />
                 <label className="flex items-center gap-1 mt-1 text-[10px] text-gray-500">
                   <input type="checkbox" checked={!!mechNeg[p.id]} onChange={(e) => setMechNeg({ ...mechNeg, [p.id]: e.target.checked })} />
                   {t("negotiable", "ሊደራደር")}
@@ -243,7 +393,7 @@ export default function App() {
                   <div className="flex items-center gap-1 mt-1">
                     <span className="text-[10px] text-gray-500">+ETB/km</span>
                     <input type="number" value={towPerKm} onChange={(e) => setTowPerKm(e.target.value)}
-                      className="w-14 rounded border px-1 py-0.5" style={{ borderColor: "#CFE5DD" }} />
+                      className="w-14 rounded border px-1 py-0.5" style={{ borderColor: "var(--border-soft)" }} />
                   </div>
                 )}
               </div>
@@ -252,26 +402,67 @@ export default function App() {
 
           <div className="rounded-xl p-3 mb-4 text-xs" style={{ background: G_LIGHT }}>
             <div className="font-bold mb-1" style={{ color: G_DARK }}>🛠 {t("Get the Verified badge", "የተረጋገጠ ባጅ ያግኙ")}</div>
-            <p className="text-gray-600 mb-2">{t("Upload your trade license. Verified mechanics get 3× more jobs.", "የንግድ ፍቃድዎን ይስቀሉ።")}</p>
-            <input type="file" accept="image/*,.pdf" onChange={(e) => setLicense(!!e.target.files[0])} className="text-xs" />
-            {license && <div className="mt-1 font-semibold" style={{ color: G }}>✓ {t("Uploaded — pending review", "ተሰቅሏል — በግምገማ ላይ")}</div>}
+            <p className="text-gray-600 mb-2">{t("Upload a photo of your trade license. Verified mechanics get 3× more jobs.", "የንግድ ፍቃድዎን ፎቶ ይስቀሉ።")}</p>
+            <input type="file" accept="image/*" onChange={async (e) => {
+              const f = e.target.files[0];
+              if (!f) return;
+              try {
+                setLicenseDoc(await shrinkImage(f));
+                setLicense(true);
+                setFormErrors((prev) => ({ ...prev, licenseDoc: undefined }));
+              } catch (err) {
+                setFormErrors((prev) => ({ ...prev, licenseDoc: err instanceof ImageQualityError ? err.message : "Couldn't read that file." }));
+                e.target.value = "";
+              }
+            }} className="text-xs" />
+            {formErrors.licenseDoc && <div className="mt-1 font-semibold" style={{ color: RED }}>⚠ {formErrors.licenseDoc}</div>}
+            {licenseDoc && (
+              <div className="mt-2">
+                <img src={licenseDoc} alt="license" className="rounded-lg max-h-20" />
+                <div className="mt-1 font-semibold" style={{ color: G }}>✓ {t("Uploaded — pending review", "ተሰቅሏል — በግምገማ ላይ")}</div>
+              </div>
+            )}
           </div>
 
-          <Btn full disabled={!form.name || (!form.phone && !form.email) || !idNumber} onClick={() => {
+          <Btn full disabled={!form.name || (!form.phone && !form.email) || !idNumber || !agreedTerms || mechBusy} onClick={async () => {
+            const errs = validateAuthForm("mechanic");
+            if (Object.keys(errs).length) { setFormErrors(errs); return; }
+            setFormErrors({});
             const services = {};
             Object.entries(mechPrices).forEach(([k, v]) => { if (v) services[k] = Number(v); });
             const area = form.area ?? "Bole";
+            const id = Date.now();
+            const privateIds = { idType, idNumber, idPhoto, licenseDoc };
+
+            let ownerId = null;
+            if (hasSupabase) {
+              setMechBusy(true);
+              const { data, error } = await supabase.auth.signUp({ email: form.email, password: mechPassword });
+              setMechBusy(false);
+              if (error) {
+                setFormErrors({ mechPassword: error.message + (error.message.toLowerCase().includes("registered") ? t(" — try logging in instead.", " — ይልቁን ይግቡ።") : "") });
+                return;
+              }
+              ownerId = data.user?.id ?? data.session?.user?.id ?? null;
+            }
+
             const me = {
-              id: Date.now(), name: form.name, phone: form.phone, email: form.email, area,
+              id, name: form.name, phone: form.phone, email: form.email, area,
               pos: { lat: AREAS[area].lat + 0.001, lng: AREAS[area].lng + 0.001 },
               rating: 5.0, jobs: 0, verified: false, licensePending: license,
-              idType, idNumber, towPerKm: Number(towPerKm) || 100, services, neg: mechNeg,
+              towPerKm: Number(towPerKm) || 100, services, neg: mechNeg,
+              // In local demo mode (no Supabase) ID data stays on this same
+              // object since it never leaves the browser anyway. When
+              // Supabase is connected it's kept out of the public row and
+              // written to the private mechanic_ids table instead.
+              ...(hasSupabase ? {} : privateIds),
             };
             setMechanics([me, ...mechanics]);
-            dbUpsert("mechanics", me);
-            setUser({ role: "mechanic", ...me });
+            dbUpsert("mechanics", me, ownerId);
+            if (hasSupabase && ownerId) dbUpsertMechanicId(id, ownerId, privateIds);
+            setUser({ role: "mechanic", ...me, ...privateIds });
             setView("mechHome");
-          }}>{t("Go to my dashboard", "ወደ ዳሽቦርዴ")}</Btn>
+          }}>{mechBusy ? t("Creating account…", "መለያ በመፍጠር ላይ…") : t("Go to my dashboard", "ወደ ዳሽቦርዴ")}</Btn>
         </Card>
       </Shell>
     );
@@ -312,7 +503,7 @@ export default function App() {
           {PROBLEMS.map((p) => (
             <button key={p.id} onClick={() => { setProblem(p.id); setPhoto(null); setNote(""); setView("driverMechanics"); }}
               className="rounded-2xl border-2 p-4 text-left transition-all hover:-translate-y-0.5 hover:shadow-lg"
-              style={{ borderColor: p.id === "idk" ? ORANGE : "#CFE5DD", background: p.id === "idk" ? "#FDF0EA" : "white" }}>
+              style={{ borderColor: p.id === "idk" ? ORANGE : "var(--border-soft)", background: p.id === "idk" ? "#FDF0EA" : "white" }}>
               <div className="text-3xl">{p.icon}</div>
               <div className="font-bold mt-2 text-sm" style={{ color: INK }}>{pName(p.id)}</div>
               <div className="text-xs text-gray-500 mt-0.5">{lang === "am" ? p.dam : p.den}</div>
@@ -338,7 +529,7 @@ export default function App() {
               </button>
             )}
             {myHistory.map((h) => (
-              <div key={h.id} className="bg-white border-2 rounded-xl p-3 mb-2 text-sm flex justify-between items-center" style={{ borderColor: "#E3EFEA" }}>
+              <div key={h.id} className="bg-white border-2 rounded-xl p-3 mb-2 text-sm flex justify-between items-center" style={{ borderColor: "var(--border)" }}>
                 <div>
                   <b>{pGet(h.problem).icon} {pName(h.problem)}</b> · {h.mechName}
                   <div className="text-xs text-gray-500">{h.date} · {h.pay}</div>
@@ -361,7 +552,7 @@ export default function App() {
       .filter((m) => (problem === "idk" ? true : m.services[problem] != null))
       .filter((m) => (lockedMech ? m.id === lockedMech.id : true))
       .map((m) => ({ ...m, dist: kmBetween(m.pos, driverPos) }))
-      .sort((a, b) => a.dist - b.dist || b.rating - a.rating);
+      .sort((a, b) => (b.verified - a.verified) || a.dist - b.dist || b.rating - a.rating);
     return (
       <Shell {...shellProps}>
         <button className="text-sm mb-3 font-semibold" style={{ color: G }} onClick={() => setView("driverProblem")}>← {t("Change problem", "ችግር ቀይር")}</button>
@@ -371,19 +562,20 @@ export default function App() {
         <label className="block mb-2">
           <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: G_DARK }}>{t("Describe it (optional)", "ይግለጹት (አማራጭ)")}</span>
           <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("e.g. near Edna Mall, rear-left tire", "ለምሳሌ፦ ኤድና ሞል አጠገብ")}
-            className="mt-1 w-full rounded-xl border-2 px-4 py-2.5 text-sm outline-none" style={{ borderColor: "#CFE5DD" }} />
+            className="mt-1 w-full rounded-xl border-2 px-4 py-2.5 text-sm outline-none" style={{ borderColor: "var(--border-soft)" }} />
         </label>
 
-        <div className="mb-4 rounded-xl border-2 border-dashed p-3 text-xs" style={{ borderColor: problem === "idk" ? ORANGE : "#CFE5DD", background: problem === "idk" ? "#FDF0EA" : "white" }}>
+        <div className="mb-4 rounded-xl border-2 border-dashed p-3 text-xs" style={{ borderColor: problem === "idk" ? ORANGE : "var(--border-soft)", background: problem === "idk" ? "#FDF0EA" : "white" }}>
           <div className="font-bold mb-1" style={{ color: INK }}>📷 {t("Add a photo", "ፎቶ ጨምር")} {problem === "idk" && <span style={{ color: ORANGE }}>· {t("recommended!", "ይመከራል!")}</span>}</div>
           <p className="text-gray-500 mb-2">{t("Snap the warning light or damage — mechanics can quote before driving out.", "የማስጠንቀቂያ መብራቱን ወይም ጉዳቱን ፎቶ ያንሱ።")}</p>
-          <input type="file" accept="image/*" onChange={readFile(setPhoto)} />
+          <input type="file" accept="image/*" onChange={readFile(setPhoto, "photo")} />
+          {formErrors.photo && <div className="font-semibold mt-1" style={{ color: RED }}>⚠ {formErrors.photo}</div>}
           {photo && <img src={photo} alt="problem" className="mt-2 rounded-lg max-h-32" />}
         </div>
 
         <div className="space-y-3">
           {list.map((m) => (
-            <div key={m.id} className="rounded-2xl border-2 p-4 bg-white" style={{ borderColor: m.dist < 2 ? G : "#E3EFEA" }}>
+            <div key={m.id} className="rounded-2xl border-2 p-4 bg-white" style={{ borderColor: m.dist < 2 ? G : "var(--border)" }}>
               <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                 <div className="w-11 h-11 rounded-full flex items-center justify-center text-white font-bold shrink-0" style={{ background: G }}>
                   {m.name.split(" ").map((n) => n[0]).join("")}
@@ -475,7 +667,7 @@ export default function App() {
             <MapView driverPos={driverPos} mechanics={mechanics} activeMech={m}
               progress={st === "otw" ? active.progress : st === "arrived" || st === "done" ? 1 : 0} height={300} zoom={14} />
 
-            <div className="mt-3 bg-white rounded-3xl border-2 p-4" style={{ borderColor: "#E3EFEA" }}>
+            <div className="mt-3 bg-white rounded-3xl border-2 p-4" style={{ borderColor: "var(--border)" }}>
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded-full flex items-center justify-center text-white font-bold" style={{ background: G }}>
                   {m.name.split(" ").map((n) => n[0]).join("")}
@@ -550,7 +742,7 @@ export default function App() {
               <p className="text-xs text-gray-500 mb-4">{t("Includes 10% GetMech service fee.", "10% የGetMech አገልግሎት ክፍያ ያካትታል።")}</p>
               {[["Telebirr", "📱"], ["CBE Birr", "🏦"], [t("Cash to mechanic", "ጥሬ ገንዘብ"), "💵"]].map(([pm, ic]) => (
                 <button key={pm} onClick={() => { setPaid(pm); setPayOpen(false); setActive({ ...active, status: "done" }); }}
-                  className="w-full mb-2 rounded-xl border-2 p-3 font-bold text-left hover:shadow-md transition-all" style={{ borderColor: "#CFE5DD", color: INK }}>
+                  className="w-full mb-2 rounded-xl border-2 p-3 font-bold text-left hover:shadow-md transition-all" style={{ borderColor: "var(--border-soft)", color: INK }}>
                   {ic} {pm}
                 </button>
               ))}
@@ -592,7 +784,7 @@ export default function App() {
             const isMine = r.by === user.id;
             return (
               <div key={r.id} className={`rounded-2xl border-2 p-4 bg-white ${r.sos && r.status === "open" ? "animate-pulse" : ""}`}
-                style={{ borderColor: r.sos && r.status === "open" ? RED : d < 2 ? G : "#E3EFEA" }}>
+                style={{ borderColor: r.sos && r.status === "open" ? RED : d < 2 ? G : "var(--border)" }}>
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex-1">
                     <div className="font-bold" style={{ color: r.sos ? RED : INK }}>
@@ -663,7 +855,7 @@ export default function App() {
         <h3 className="text-lg font-extrabold mb-2" style={{ color: INK }}>💰 {t("My services & prices", "አገልግሎቶቼ እና ዋጋዎቼ")}</h3>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-8">
           {PROBLEMS.map((p) => (
-            <div key={p.id} className="text-xs bg-white border-2 rounded-xl p-3" style={{ borderColor: "#E3EFEA" }}>
+            <div key={p.id} className="text-xs bg-white border-2 rounded-xl p-3" style={{ borderColor: "var(--border)" }}>
               <span className="text-gray-600 font-semibold">{p.icon} {pName(p.id)}</span>
               <div className="flex items-center gap-1 mt-1">
                 <input type="number" placeholder="—" value={mine.services[p.id] ?? ""}
@@ -680,7 +872,7 @@ export default function App() {
                     setMechanics(next);
                     if (updatedMe) dbUpsert("mechanics", updatedMe);
                   }}
-                  className="w-full rounded-lg border px-2 py-1.5" style={{ borderColor: "#CFE5DD" }} />
+                  className="w-full rounded-lg border px-2 py-1.5" style={{ borderColor: "var(--border-soft)" }} />
                 <span className="text-gray-400">ETB</span>
               </div>
               <label className="flex items-center gap-1 mt-1 text-[10px] text-gray-500">
@@ -711,7 +903,7 @@ export default function App() {
                       setMechanics(next);
                       if (updatedMe) dbUpsert("mechanics", updatedMe);
                     }}
-                    className="w-14 rounded border px-1 py-0.5" style={{ borderColor: "#CFE5DD" }} />
+                    className="w-14 rounded border px-1 py-0.5" style={{ borderColor: "var(--border-soft)" }} />
                 </div>
               )}
             </div>
@@ -722,7 +914,7 @@ export default function App() {
           <>
             <h3 className="text-lg font-extrabold mb-2" style={{ color: INK }}>🕘 {t("Completed jobs", "የተጠናቀቁ ስራዎች")}</h3>
             {myHistory.map((h) => (
-              <div key={h.id} className="bg-white border-2 rounded-xl p-3 mb-2 text-sm flex justify-between" style={{ borderColor: "#E3EFEA" }}>
+              <div key={h.id} className="bg-white border-2 rounded-xl p-3 mb-2 text-sm flex justify-between" style={{ borderColor: "var(--border)" }}>
                 <div><b>{pGet(h.problem).icon} {pName(h.problem)}</b> · {h.driverName}<div className="text-xs text-gray-500">{h.date}</div></div>
                 <div className="text-amber-500 text-xs self-center">{"★".repeat(h.rating)}</div>
               </div>
@@ -730,6 +922,144 @@ export default function App() {
           </>
         )}
       </Shell>
+    );
+  }
+
+  /* ═══ MECHANIC LOGIN (returning mechanics, when Supabase is connected) ═══ */
+  if (view === "mechLogin")
+    return (
+      <Shell {...shellProps}>
+        <Card title={t("Log in", "ይግቡ")} subtitle={t("Welcome back — sign in to your mechanic account.", "እንኳን ደህና መጡ — ወደ መካኒክ መለያዎ ይግቡ።")}>
+          {!hasSupabase ? (
+            <p className="text-sm" style={{ color: RED }}>
+              {t("Supabase isn't connected on this deployment, so there are no mechanic accounts to log into yet.", "Supabase አልተገናኘም።")}
+            </p>
+          ) : (
+            <>
+              <Field label={t("Email", "ኢሜይል")} type="email" value={mechLoginEmail} onChange={(e) => setMechLoginEmail(e.target.value)} autoComplete="username" />
+              <Field label={t("Password", "የይለፍ ቃል")} type="password" value={mechLoginPassword} onChange={(e) => setMechLoginPassword(e.target.value)} autoComplete="current-password" error={mechLoginError} />
+              <Btn full disabled={!mechLoginEmail || !mechLoginPassword || mechLoginBusy} onClick={mechLogin}>
+                {mechLoginBusy ? t("Signing in…", "በመግባት ላይ…") : t("Sign in", "ግባ")}
+              </Btn>
+              <button className="mt-3 text-xs underline text-gray-400" onClick={() => { resetAuthForm(); setView("mechAuth"); }}>
+                {t("New mechanic? Register instead", "አዲስ መካኒክ ነዎት? ይመዝገቡ")}
+              </button>
+            </>
+          )}
+        </Card>
+      </Shell>
+    );
+
+  /* ═══ ADMIN LOGIN (hidden — reach via /#admin, not linked in the UI) ═══ */
+  if (view === "adminLogin")
+    return (
+      <div className="min-h-screen flex items-center justify-center px-6" style={{ background: "var(--bg)", fontFamily: "system-ui, sans-serif" }}>
+        <div className="max-w-sm w-full bg-white rounded-3xl shadow-sm border-2 p-6" style={{ borderColor: "var(--border)" }}>
+          <h2 className="text-xl font-extrabold mb-1" style={{ color: INK }}>🔒 GetMech Admin</h2>
+          <p className="text-sm text-gray-500 mb-5">Staff login only.</p>
+          {!hasSupabase ? (
+            <p className="text-sm" style={{ color: RED }}>
+              Supabase isn't connected on this deployment, so there's no admin account to log into yet.
+              Set VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY and redeploy first.
+            </p>
+          ) : (
+            <>
+              <Field label="Email" type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} autoComplete="username" />
+              <Field label="Password" type="password" value={adminPassword} onChange={(e) => setAdminPassword(e.target.value)} autoComplete="current-password" error={adminError} />
+              <Btn full disabled={!adminEmail || !adminPassword || adminBusy} onClick={adminLogin}>
+                {adminBusy ? "Signing in…" : "Sign in"}
+              </Btn>
+            </>
+          )}
+          <button className="mt-4 text-xs text-gray-400 underline" onClick={() => { window.location.hash = ""; setView("landing"); }}>
+            ← Back to GetMech
+          </button>
+        </div>
+      </div>
+    );
+
+  /* ═══ ADMIN DASHBOARD ═══ */
+  if (view === "admin") {
+    if (!adminSession) {
+      return (
+        <div className="min-h-screen flex items-center justify-center" style={{ background: "var(--bg)" }}>
+          <div className="text-center">
+            <p className="mb-3 text-sm text-gray-600">You need to sign in to view this page.</p>
+            <Btn onClick={() => setView("adminLogin")}>Go to admin login</Btn>
+          </div>
+        </div>
+      );
+    }
+    const pending = mechanics.filter((m) => !m.verified);
+    const verified = mechanics.filter((m) => m.verified);
+    return (
+      <div className="min-h-screen" style={{ background: "var(--bg)", fontFamily: "system-ui, sans-serif" }}>
+        <header className="bg-white border-b px-4 py-2.5 flex items-center justify-between sticky top-0 z-[1000]" style={{ borderColor: "var(--border)" }}>
+          <div className="font-extrabold" style={{ color: G }}>🔒 GetMech Admin</div>
+          <div className="flex items-center gap-3 text-sm">
+            <ThemeToggle />
+            <span className="text-gray-500 hidden sm:inline">{adminSession.user?.email}</span>
+            <button onClick={adminLogout} className="font-semibold" style={{ color: ORANGE }}>Log out</button>
+          </div>
+        </header>
+        <main className="max-w-3xl mx-auto p-5 pb-16">
+          <h2 className="text-xl font-extrabold mb-1" style={{ color: INK }}>Mechanic verification</h2>
+          <p className="text-sm text-gray-500 mb-5">Review ID and trade license, then approve or reject.</p>
+
+          <h3 className="text-sm font-bold uppercase tracking-wide mb-2" style={{ color: G_DARK }}>
+            Pending / unverified ({pending.length})
+          </h3>
+          {pending.length === 0 && <p className="text-sm text-gray-400 mb-5">Nothing pending.</p>}
+          <div className="space-y-3 mb-8">
+            {pending.map((m) => {
+              const ids = adminMechIds[m.id]; // idType, idNumber, idPhoto, licenseDoc — private table
+              return (
+                <div key={m.id} className="rounded-2xl border-2 p-4 bg-white" style={{ borderColor: "var(--border)" }}>
+                  <div className="font-bold" style={{ color: INK }}>{m.name} <span className="text-xs text-gray-400 font-normal">· {m.area}</span></div>
+                  <div className="text-xs text-gray-500 mb-2">{m.phone} {m.email && `· ${m.email}`}</div>
+                  {!hasSupabase ? (
+                    <>
+                      <div className="text-xs text-gray-500 mb-2">ID: {m.idType} — {m.idNumber}</div>
+                      <div className="flex gap-3 mb-3">
+                        {m.idPhoto && <img src={m.idPhoto} alt="ID" className="rounded-lg max-h-24 border-2" style={{ borderColor: "var(--border)" }} />}
+                        {m.licenseDoc && <img src={m.licenseDoc} alt="license" className="rounded-lg max-h-24 border-2" style={{ borderColor: "var(--border)" }} />}
+                        {!m.licenseDoc && <span className="text-xs text-gray-400 self-center">No trade license uploaded yet</span>}
+                      </div>
+                    </>
+                  ) : ids ? (
+                    <>
+                      <div className="text-xs text-gray-500 mb-2">ID: {ids.idType} — {ids.idNumber}</div>
+                      <div className="flex gap-3 mb-3">
+                        {ids.idPhoto && <img src={ids.idPhoto} alt="ID" className="rounded-lg max-h-24 border-2" style={{ borderColor: "var(--border)" }} />}
+                        {ids.licenseDoc && <img src={ids.licenseDoc} alt="license" className="rounded-lg max-h-24 border-2" style={{ borderColor: "var(--border)" }} />}
+                        {!ids.licenseDoc && <span className="text-xs text-gray-400 self-center">No trade license uploaded yet</span>}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-xs text-gray-400 mb-3">Loading ID details…</div>
+                  )}
+                  <Btn sm onClick={() => setMechVerified(m, true)}>✓ Approve — mark Verified</Btn>
+                </div>
+              );
+            })}
+          </div>
+
+          <h3 className="text-sm font-bold uppercase tracking-wide mb-2" style={{ color: G_DARK }}>
+            Verified ({verified.length})
+          </h3>
+          <div className="space-y-3">
+            {verified.map((m) => (
+              <div key={m.id} className="rounded-2xl border-2 p-4 bg-white flex items-center justify-between" style={{ borderColor: "var(--border)" }}>
+                <div>
+                  <div className="font-bold" style={{ color: INK }}>{m.name} <VerifiedBadge t={t} /></div>
+                  <div className="text-xs text-gray-500">{m.area} · {m.jobs} jobs · ★ {m.rating}</div>
+                </div>
+                <Btn sm variant="outline" onClick={() => setMechVerified(m, false)}>Revoke</Btn>
+              </div>
+            ))}
+          </div>
+        </main>
+      </div>
     );
   }
 

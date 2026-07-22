@@ -1,5 +1,52 @@
 @import "tailwindcss";
 
+:root {
+  --g: #1B7A5E;
+  --g-dark: #14604A;
+  --g-light: #E6F2EE;
+  --orange: #D65A2A;
+  --red: #C93A2B;
+  --ink: #22312C;
+  --bg: #F7FBF9;
+  --card-bg: #FFFFFF;
+  --border: #E3EFEA;
+  --border-soft: #CFE5DD;
+  --panel: #F1F7F4;
+  --muted-400: #9CA3AF;
+  --muted-500: #6B7280;
+  --muted-600: #4B5563;
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --g: #34C38F;
+  --g-dark: #2FAE80;
+  --g-light: #123B2E;
+  --orange: #F08150;
+  --red: #F0796B;
+  --ink: #EAF3EF;
+  --bg: #0E1613;
+  --card-bg: #16211D;
+  --border: #24332D;
+  --border-soft: #2B3B34;
+  --panel: #17231E;
+  --muted-400: #6E7D77;
+  --muted-500: #8FA39C;
+  --muted-600: #A6B8B1;
+  color-scheme: dark;
+}
+[data-theme="dark"] body { background: var(--bg); }
+[data-theme="dark"] .bg-white { background-color: var(--card-bg) !important; }
+[data-theme="dark"] .text-gray-400 { color: var(--muted-400) !important; }
+[data-theme="dark"] .text-gray-500 { color: var(--muted-500) !important; }
+[data-theme="dark"] .text-gray-600 { color: var(--muted-600) !important; }
+[data-theme="dark"] input,
+[data-theme="dark"] select,
+[data-theme="dark"] textarea {
+  background-color: var(--card-bg);
+  color: var(--ink);
+}
+[data-theme="dark"] input::placeholder { color: var(--muted-400); }
+
 html,
 body {
   margin: 0;

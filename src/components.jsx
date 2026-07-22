@@ -1,5 +1,6 @@
 /* Shared UI — all components live at MODULE scope so React never
    remounts them mid-typing (this was the cause of the input bug). */
+import { useState } from "react";
 import { G, G_DARK, ORANGE, RED, INK, AREA_NAMES } from "./data.js";
 
 export function Pin({ size = 56 }) {
@@ -31,7 +32,7 @@ export function Btn({ children, onClick, variant = "solid", full, disabled, sm, 
     variant === "solid" ? { background: disabled ? "#9CC5B8" : G, color: "white" }
     : variant === "orange" ? { background: ORANGE, color: "white" }
     : variant === "red" ? { background: RED, color: "white" }
-    : { background: "white", color: G, border: `2px solid ${G}` };
+    : { background: "var(--card-bg)", color: G, border: `2px solid ${G}` };
   return (
     <button type={type} onClick={onClick} disabled={disabled}
       className={`font-semibold rounded-xl transition-all ${sm ? "px-3 py-1.5 text-xs" : "px-5 py-3 text-sm"} ${full ? "w-full" : ""} hover:opacity-90 active:scale-95`}
@@ -39,12 +40,15 @@ export function Btn({ children, onClick, variant = "solid", full, disabled, sm, 
   );
 }
 
-export function Field({ label, ...props }) {
+export function Field({ label, error, ...props }) {
   return (
     <label className="block mb-3">
       <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: G_DARK }}>{label}</span>
       <input {...props} className="mt-1 w-full rounded-xl border-2 px-4 py-2.5 text-sm outline-none focus:shadow-md"
-        style={{ borderColor: "#CFE5DD", color: INK }} />
+        style={{ borderColor: error ? RED : "var(--border-soft)", color: INK }} />
+      {error && (
+        <span className="block mt-1 text-[11px] font-semibold" style={{ color: RED }}>⚠ {error}</span>
+      )}
     </label>
   );
 }
@@ -55,7 +59,7 @@ export function Select({ label, value, onChange, children }) {
       <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: G_DARK }}>{label}</span>
       <select value={value} onChange={(e) => onChange(e.target.value)}
         className="mt-1 w-full rounded-xl border-2 px-4 py-2.5 text-sm outline-none bg-white"
-        style={{ borderColor: "#CFE5DD", color: INK }}>
+        style={{ borderColor: "var(--border-soft)", color: INK }}>
         {children}
       </select>
     </label>
@@ -92,7 +96,7 @@ export function StarPick({ onChange }) {
 
 export function Card({ title, subtitle, children }) {
   return (
-    <div className="max-w-md mx-auto bg-white rounded-3xl shadow-sm border-2 p-6 mt-4" style={{ borderColor: "#E3EFEA" }}>
+    <div className="max-w-md mx-auto bg-white rounded-3xl shadow-sm border-2 p-6 mt-4" style={{ borderColor: "var(--border)" }}>
       <h2 className="text-xl font-extrabold" style={{ color: INK }}>{title}</h2>
       <p className="text-sm text-gray-500 mb-5">{subtitle}</p>
       {children}
@@ -100,12 +104,29 @@ export function Card({ title, subtitle, children }) {
   );
 }
 
+export function ThemeToggle() {
+  const [dark, setDark] = useState(document.documentElement.getAttribute("data-theme") === "dark");
+  const toggle = () => {
+    const next = !dark;
+    setDark(next);
+    document.documentElement.setAttribute("data-theme", next ? "dark" : "light");
+    try { localStorage.setItem("getmech:theme", next ? "dark" : "light"); } catch { /* ignore */ }
+  };
+  return (
+    <button onClick={toggle} aria-label="Toggle dark mode"
+      className="text-xs font-bold px-2.5 py-1 rounded-full border-2" style={{ borderColor: G, color: G }}>
+      {dark ? "☀️" : "🌙"}
+    </button>
+  );
+}
+
 export function Shell({ children, user, lang, onLang, onLogo, onLogout, t }) {
   return (
-    <div className="min-h-screen" style={{ background: "#F7FBF9", fontFamily: "system-ui, sans-serif" }}>
-      <header className="bg-white border-b px-4 py-2.5 flex items-center justify-between sticky top-0 z-[1000]" style={{ borderColor: "#E3EFEA" }}>
+    <div className="min-h-screen" style={{ background: "var(--bg)", fontFamily: "system-ui, sans-serif" }}>
+      <header className="bg-white border-b px-4 py-2.5 flex items-center justify-between sticky top-0 z-[1000]" style={{ borderColor: "var(--border)" }}>
         <button onClick={onLogo}><Logo small /></button>
         <div className="flex items-center gap-3 text-sm">
+          <ThemeToggle />
           <button onClick={onLang} className="text-xs font-bold px-2.5 py-1 rounded-full border-2" style={{ borderColor: G, color: G }}>
             {lang === "en" ? "አማ" : "EN"}
           </button>
@@ -120,20 +141,58 @@ export function Shell({ children, user, lang, onLang, onLogo, onLogout, t }) {
   );
 }
 
-export function IdSection({ t, idTypes, idType, setIdType, idNumber, setIdNumber, onIdPhoto, idPhoto, lang }) {
+export function TermsCheckbox({ t, checked, onChange, error }) {
+  const [open, setOpen] = useState(false);
   return (
-    <div className="rounded-xl p-3 mb-4 text-xs" style={{ background: "#F1F7F4" }}>
+    <div className="mb-4">
+      <label className="flex items-start gap-2 text-xs" style={{ color: INK }}>
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5" />
+        <span>
+          {t("I agree to the ", "እስማማለሁ ")}
+          <button type="button" onClick={() => setOpen(true)} className="underline font-semibold" style={{ color: G }}>
+            {t("Terms of Service", "አጠቃቀም ደንቦች")}
+          </button>
+          {t(", including how my ID and contact info are used.", "፣ መታወቂያዬ እና የመገኛ መረጃዬ እንዴት ጥቅም ላይ እንደሚውል ጨምሮ።")}
+        </span>
+      </label>
+      {error && <div className="mt-1 text-[11px] font-semibold" style={{ color: RED }}>⚠ {error}</div>}
+      {open && (
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,0.5)" }} onClick={() => setOpen(false)}>
+          <div className="max-w-md w-full max-h-[80vh] overflow-y-auto rounded-2xl p-5" style={{ background: "var(--card-bg)" }} onClick={(e) => e.stopPropagation()}>
+            <h3 className="text-lg font-extrabold mb-3" style={{ color: INK }}>{t("Terms of Service", "አጠቃቀም ደንቦች")}</h3>
+            <div className="text-xs space-y-2 text-gray-600">
+              <p>{t("GetMech connects drivers with independent mechanics in Addis Ababa. GetMech does not employ mechanics and is not a party to the repair agreement between a driver and a mechanic.", "GetMech በአዲስ አበባ አሽከርካሪዎችን ከገለልተኛ መካኒኮች ጋር ያገናኛል።")}</p>
+              <p>{t("You confirm the name, phone/email, and ID information you provide are accurate and belong to you.", "የሚያቀርቡት ስም፣ ስልክ/ኢሜይል እና የመታወቂያ መረጃ ትክክለኛ እና የእርስዎ መሆኑን ያረጋግጣሉ።")}</p>
+              <p>{t("ID documents are collected only to verify identity and are visible only to you and GetMech administrators — never shown publicly or to other drivers/mechanics.", "የመታወቂያ ሰነዶች ማንነትን ለማረጋገጥ ብቻ ይሰበሰባሉ እና ለእርስዎ እና ለGetMech አስተዳዳሪዎች ብቻ ይታያሉ።")}</p>
+              <p>{t("Prices are set by each mechanic and negotiated between the driver and mechanic directly; GetMech may charge a service fee on completed jobs.", "ዋጋዎች በእያንዳንዱ መካኒክ ይወሰናሉ።")}</p>
+              <p>{t("Being marked 'Verified' reflects that a trade license was reviewed by GetMech staff; it is not a guarantee of work quality, and GetMech is not liable for disputes, damages, or losses arising from a repair.", "'የተረጋገጠ' ምልክት የንግድ ፍቃድ በሠራተኞች እንደተገመገመ ያሳያል፤ የስራ ጥራት ዋስትና አይደለም።")}</p>
+              <p>{t("Misrepresenting your identity, submitting fraudulent ID documents, or misusing the platform may result in account removal.", "ማንነትዎን በስህተት ማቅረብ ወይም መድረኩን አላግባብ መጠቀም መለያ እንዲወገድ ሊያደርግ ይችላል።")}</p>
+              <p>{t("This is a pilot service; features and terms may change as GetMech grows.", "ይህ የሙከራ አገልግሎት ነው፤ ባህሪያት እና ደንቦች GetMech እያደገ ሲሄድ ሊለወጡ ይችላሉ።")}</p>
+            </div>
+            <Btn full onClick={() => setOpen(false)} sm={false}>{t("Close", "ዝጋ")}</Btn>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function IdSection({ t, idTypes, idType, setIdType, idNumber, setIdNumber, onIdPhoto, idPhoto, lang, error, photoError }) {
+  return (
+    <div className="rounded-xl p-3 mb-4 text-xs" style={{ background: "var(--panel)" }}>
       <div className="font-bold mb-2" style={{ color: G_DARK }}>🪪 {t("Identification (required)", "መታወቂያ (ግዴታ)")}</div>
       <div className="grid grid-cols-2 gap-2 mb-2">
         <select value={idType} onChange={(e) => setIdType(e.target.value)}
-          className="rounded-lg border-2 px-2 py-2 bg-white" style={{ borderColor: "#CFE5DD" }}>
+          className="rounded-lg border-2 px-2 py-2 bg-white" style={{ borderColor: "var(--border-soft)" }}>
           {idTypes.map((i) => <option key={i.id} value={i.id}>{lang === "am" ? i.am : i.en}</option>)}
         </select>
         <input placeholder={t("ID number", "የመታወቂያ ቁጥር")} value={idNumber} onChange={(e) => setIdNumber(e.target.value)}
-          className="rounded-lg border-2 px-2 py-2" style={{ borderColor: "#CFE5DD" }} />
+          className="rounded-lg border-2 px-2 py-2" style={{ borderColor: error ? RED : "var(--border-soft)" }} />
       </div>
+      {error && <div className="font-semibold mb-1" style={{ color: RED }}>⚠ {error}</div>}
       <div className="text-gray-500 mb-1">{t("Photo of your ID (front side)", "የመታወቂያዎ ፎቶ (የፊት ገጽ)")}</div>
       <input type="file" accept="image/*" onChange={onIdPhoto} />
+      {photoError && <div className="font-semibold mt-1" style={{ color: RED }}>⚠ {photoError}</div>}
       {idPhoto && <img src={idPhoto} alt="ID" className="mt-2 rounded-lg max-h-20" />}
       <p className="text-[10px] text-gray-400 mt-1.5">
         {t("Used only to verify your identity and keep the platform safe. Never shown publicly.", "ማንነትዎን ለማረጋገጥ ብቻ ይውላል። በይፋ አይታይም።")}

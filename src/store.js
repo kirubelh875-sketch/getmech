@@ -23,11 +23,13 @@ export async function dbLoad() {
   }
 }
 
-export function dbUpsert(table, row) {
+export function dbUpsert(table, row, ownerId) {
   if (!hasSupabase || !row?.id) return;
+  const record = { id: row.id, data: row };
+  if (ownerId) record.owner_id = ownerId;
   supabase
     .from(table)
-    .upsert({ id: row.id, data: row })
+    .upsert(record)
     .then(({ error }) => error && console.error(`Supabase upsert ${table}:`, error));
 }
 
@@ -52,4 +54,39 @@ export function dbSubscribe(onChange) {
   }
   ch.subscribe();
   return () => supabase.removeChannel(ch);
+}
+
+/* mechanic_ids: private table (ID number, ID photo, license photo).
+   RLS only lets the owning mechanic or an admin see rows here, so
+   these are separate, narrower functions rather than reusing the
+   generic TABLES loop above. */
+export async function dbLoadMechanicIds(mechId) {
+  if (!hasSupabase) return null;
+  const { data, error } = await supabase.from("mechanic_ids").select("id,data").eq("id", mechId).maybeSingle();
+  if (error) { console.error("Supabase load mechanic_ids:", error); return null; }
+  return data ? data.data : null;
+}
+
+/* Admin-only in practice: RLS silently limits this to rows the
+   logged-in user is allowed to see (their own, or all if admin). */
+export async function dbLoadAllMechanicIds() {
+  if (!hasSupabase) return [];
+  const { data, error } = await supabase.from("mechanic_ids").select("id,data");
+  if (error) { console.error("Supabase load all mechanic_ids:", error); return []; }
+  return data.map((r) => ({ id: r.id, ...r.data }));
+}
+
+export function dbUpsertMechanicId(mechId, ownerId, data) {
+  if (!hasSupabase || !mechId || !ownerId) return;
+  supabase.from("mechanic_ids").upsert({ id: mechId, owner_id: ownerId, data })
+    .then(({ error }) => error && console.error("Supabase upsert mechanic_ids:", error));
+}
+
+/* Used when a mechanic logs back in — finds their own listing by the
+   Supabase Auth user id that owns it. */
+export async function dbLoadMechanicByOwner(ownerId) {
+  if (!hasSupabase) return null;
+  const { data, error } = await supabase.from("mechanics").select("id,data").eq("owner_id", ownerId).maybeSingle();
+  if (error) { console.error("Supabase load mechanic by owner:", error); return null; }
+  return data ? data.data : null;
 }
