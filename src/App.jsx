@@ -20,7 +20,17 @@ export default function App() {
   const t = useCallback((en, am) => (lang === "am" && am ? am : en), [lang]);
   const pName = (id) => (lang === "am" ? pGet(id).am : pGet(id).en);
 
-  const [view, setView] = useState("landing");
+  const [view, _setView] = useState("landing");
+  const setView = (v) => {
+    _setView(v);
+    window.history.pushState({ view: v }, "", "");
+  };
+  useEffect(() => {
+    window.history.replaceState({ view: "landing" }, "", "");
+    const onPop = (e) => _setView(e.state?.view || "landing");
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
   const [user, setUser] = useState(saved?.user ?? null);
   const [mechanics, setMechanics] = useState(saved?.mechanics ?? []);
   const [requests, setRequests] = useState(saved?.requests ?? []);
@@ -56,7 +66,23 @@ export default function App() {
   const [mechLoginError, setMechLoginError] = useState("");
   const [mechLoginBusy, setMechLoginBusy] = useState(false);
   const [mechBusy, setMechBusy] = useState(false);
+  const [forgotMode, setForgotMode] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotSent, setForgotSent] = useState(false);
+  const [forgotError, setForgotError] = useState("");
+  const [forgotBusy, setForgotBusy] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [resetError, setResetError] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetDone, setResetDone] = useState(false);
   const [adminMechIds, setAdminMechIds] = useState({}); // { [mechId]: {idType, idNumber, idPhoto, licenseDoc} }
+  const [declinedIds, setDeclinedIds] = useState(() => new Set());
+  const [pendingRating, setPendingRating] = useState(null);
+  const [reviewText, setReviewText] = useState("");
+  const [mechPendingRating, setMechPendingRating] = useState(null);
+  const [mechReviewText, setMechReviewText] = useState("");
+  const [reportingJob, setReportingJob] = useState(null);
+  const [reportText, setReportText] = useState("");
   const [formErrors, setFormErrors] = useState({});
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
 
@@ -137,6 +163,7 @@ export default function App() {
     // Visiting getmech.vercel.app/#admin opens the hidden admin login.
     // Nothing in the normal UI links here.
     if (window.location.hash === "#admin") setView("adminLogin");
+    if (window.location.hash.includes("type=recovery")) setView("mechResetPassword");
     if (!hasSupabase) return;
     supabase.auth.getSession().then(({ data }) => {
       if (data.session) {
@@ -177,6 +204,41 @@ export default function App() {
     const updated = { ...m, verified, licensePending: false };
     setMechanics(mechanics.map((x) => (x.id === m.id ? updated : x)));
     dbUpsert("mechanics", updated);
+  };
+  const toggleAvailable = () => {
+    const mine = mechanics.find((m) => m.id === user.id) || user;
+    const updated = { ...mine, available: mine.available === false ? true : false };
+    setMechanics(mechanics.map((x) => (x.id === updated.id ? updated : x)));
+    setUser({ ...user, available: updated.available });
+    dbUpsert("mechanics", updated, updated.owner_id);
+  };
+  const deleteMechanic = (m) => {
+    if (!window.confirm(`Remove ${m.name} from the platform? This can't be undone.`)) return;
+    setMechanics(mechanics.filter((x) => x.id !== m.id));
+    dbDelete("mechanics", m.id);
+  };
+  const toggleSuspend = (m) => {
+    const updated = { ...m, suspended: !m.suspended };
+    setMechanics(mechanics.map((x) => (x.id === m.id ? updated : x)));
+    dbUpsert("mechanics", updated, updated.owner_id);
+  };
+
+  const sendPasswordReset = async () => {
+    setForgotError(""); setForgotBusy(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(forgotEmail, {
+      redirectTo: window.location.origin + "/#type=recovery",
+    });
+    setForgotBusy(false);
+    if (error) { setForgotError(error.message); return; }
+    setForgotSent(true);
+  };
+
+  const updatePassword = async () => {
+    setResetError(""); setResetBusy(true);
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    setResetBusy(false);
+    if (error) { setResetError(error.message); return; }
+    setResetDone(true);
   };
 
   const mechLogin = async () => {
@@ -241,6 +303,16 @@ export default function App() {
   };
 
   const logout = () => { setUser(null); setActive(null); setView("landing"); };
+  const cancelRequest = () => {
+    if (!window.confirm(t("Cancel this request?", "ይህን ጥያቄ ይሰርዙ?"))) return;
+    const mine = requests.find((r) => (r.phone === user?.phone || r.email === user?.email) && r.problem === active?.problem);
+    if (mine) {
+      setRequests(requests.filter((x) => x.id !== mine.id));
+      dbDelete("requests", mine.id);
+    }
+    setActive(null); setPaid(null); setRated(false);
+    setView("driverProblem");
+  };
   const shellProps = {
     user, lang, t,
     onLang: () => setLang(lang === "en" ? "am" : "en"),
@@ -403,7 +475,7 @@ export default function App() {
           <div className="rounded-xl p-3 mb-4 text-xs" style={{ background: G_LIGHT }}>
             <div className="font-bold mb-1" style={{ color: G_DARK }}>🛠 {t("Get the Verified badge", "የተረጋገጠ ባጅ ያግኙ")}</div>
             <p className="text-gray-600 mb-2">{t("Upload a photo of your trade license. Verified mechanics get 3× more jobs.", "የንግድ ፍቃድዎን ፎቶ ይስቀሉ።")}</p>
-            <input type="file" accept="image/*" onChange={async (e) => {
+            <input type="file" accept="image/*" capture="environment" onChange={async (e) => {
               const f = e.target.files[0];
               if (!f) return;
               try {
@@ -457,9 +529,22 @@ export default function App() {
               // written to the private mechanic_ids table instead.
               ...(hasSupabase ? {} : privateIds),
             };
+            if (hasSupabase) {
+              setMechBusy(true);
+              const r1 = await dbUpsert("mechanics", me, ownerId);
+              const r2 = ownerId ? await dbUpsertMechanicId(id, ownerId, privateIds) : { ok: true };
+              setMechBusy(false);
+              if (!r1.ok || !r2.ok) {
+                setFormErrors({
+                  mechPassword: t(
+                    "Your account was created, but saving your listing failed. This usually means email confirmation is turned on in Supabase — check your inbox for a confirmation link, or ask the site owner to disable 'Confirm email' in Supabase Auth settings for the pilot. (" + (r1.error?.message || r2.error?.message || "") + ")",
+                    "መለያዎ ተፈጥሯል፣ ነገር ግን ማስቀመጥ አልተሳካም። እባክዎ ኢሜይልዎን ያረጋግጡ።"
+                  ),
+                });
+                return;
+              }
+            }
             setMechanics([me, ...mechanics]);
-            dbUpsert("mechanics", me, ownerId);
-            if (hasSupabase && ownerId) dbUpsertMechanicId(id, ownerId, privateIds);
             setUser({ role: "mechanic", ...me, ...privateIds });
             setView("mechHome");
           }}>{mechBusy ? t("Creating account…", "መለያ በመፍጠር ላይ…") : t("Go to my dashboard", "ወደ ዳሽቦርዴ")}</Btn>
@@ -493,7 +578,7 @@ export default function App() {
         </button>
 
         {lockedMech && (
-          <div className="mb-4 rounded-2xl p-3 text-sm flex items-center justify-between" style={{ background: "#FDF0EA" }}>
+          <div className="mb-4 rounded-2xl p-3 text-sm flex items-center justify-between" style={{ background: "var(--tint-orange)" }}>
             <span>🔧 {t("Requesting your mechanic:", "የእርስዎ መካኒክ:")} <b>{lockedMech.name}</b></span>
             <button className="text-xs font-bold" style={{ color: ORANGE }} onClick={() => setLockedMech(null)}>✕</button>
           </div>
@@ -503,7 +588,7 @@ export default function App() {
           {PROBLEMS.map((p) => (
             <button key={p.id} onClick={() => { setProblem(p.id); setPhoto(null); setNote(""); setView("driverMechanics"); }}
               className="rounded-2xl border-2 p-4 text-left transition-all hover:-translate-y-0.5 hover:shadow-lg"
-              style={{ borderColor: p.id === "idk" ? ORANGE : "var(--border-soft)", background: p.id === "idk" ? "#FDF0EA" : "white" }}>
+              style={{ borderColor: p.id === "idk" ? ORANGE : "var(--border-soft)", background: p.id === "idk" ? "var(--tint-orange)" : "var(--card-bg)" }}>
               <div className="text-3xl">{p.icon}</div>
               <div className="font-bold mt-2 text-sm" style={{ color: INK }}>{pName(p.id)}</div>
               <div className="text-xs text-gray-500 mt-0.5">{lang === "am" ? p.dam : p.den}</div>
@@ -529,26 +614,53 @@ export default function App() {
               </button>
             )}
             {myHistory.map((h) => (
-              <div key={h.id} className="bg-white border-2 rounded-xl p-3 mb-2 text-sm flex justify-between items-center" style={{ borderColor: "var(--border)" }}>
-                <div>
-                  <b>{pGet(h.problem).icon} {pName(h.problem)}</b> · {h.mechName}
-                  <div className="text-xs text-gray-500">{h.date} · {h.pay}</div>
+              <div key={h.id} className="bg-white border-2 rounded-xl p-3 mb-2 text-sm" style={{ borderColor: "var(--border)" }}>
+                <div className="flex justify-between items-center">
+                  <div>
+                    <b>{pGet(h.problem).icon} {pName(h.problem)}</b> · {h.mechName}
+                    <div className="text-xs text-gray-500">{h.date} · {h.pay}</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-bold" style={{ color: G }}>{h.price} ETB</div>
+                    <div className="text-amber-500 text-xs">{"★".repeat(h.rating)}</div>
+                  </div>
                 </div>
-                <div className="text-right">
-                  <div className="font-bold" style={{ color: G }}>{h.price} ETB</div>
-                  <div className="text-amber-500 text-xs">{"★".repeat(h.rating)}</div>
-                </div>
+                {h.review && <p className="text-xs text-gray-500 mt-1.5 italic">"{h.review}"</p>}
+                {h.disputed ? (
+                  <p className="text-[11px] mt-1.5 font-semibold" style={{ color: RED }}>🚩 {t("Reported — an admin will review this", "ተመዝግቧል — አስተዳዳሪ ይገመግማል")}</p>
+                ) : (
+                  <button className="text-[11px] underline text-gray-400 mt-1.5" onClick={() => setReportingJob(h)}>{t("Report a problem", "ችግር ሪፖርት አድርግ")}</button>
+                )}
               </div>
             ))}
+          </div>
+        )}
+        {reportingJob && (
+          <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[2000] p-4">
+            <div className="bg-white rounded-3xl p-6 w-full max-w-sm">
+              <h3 className="font-extrabold mb-1" style={{ color: INK }}>🚩 {t("Report a problem", "ችግር ሪፖርት አድርግ")}</h3>
+              <p className="text-xs text-gray-500 mb-3">{t("This goes to GetMech admins for review — not shown publicly.", "ይህ ለGetMech አስተዳዳሪዎች ብቻ ይላካል።")}</p>
+              <textarea value={reportText} onChange={(e) => setReportText(e.target.value)} rows={4}
+                placeholder={t("What happened?", "ምን ተከሰተ?")}
+                className="w-full rounded-xl border-2 px-3 py-2 text-sm mb-3" style={{ borderColor: "var(--border-soft)" }} />
+              <div className="flex gap-2">
+                <Btn variant="outline" onClick={() => { setReportingJob(null); setReportText(""); }}>{t("Cancel", "ሰርዝ")}</Btn>
+                <Btn full variant="red" disabled={!reportText.trim()} onClick={() => {
+                  const updated = { ...reportingJob, disputed: true, disputeNote: reportText.trim(), disputeBy: user.role };
+                  setHistory(history.map((h) => (h.id === updated.id ? updated : h)));
+                  dbUpsert("jobs", updated);
+                  setReportingJob(null); setReportText("");
+                }}>{t("Submit report", "ሪፖርት አስገባ")}</Btn>
+              </div>
+            </div>
           </div>
         )}
       </Shell>
     );
   }
-
-  /* ═══ DRIVER: PICK MECHANIC ═══ */
   if (view === "driverMechanics") {
     const list = mechanics
+      .filter((m) => m.available !== false && !m.suspended)
       .filter((m) => (problem === "idk" ? true : m.services[problem] != null))
       .filter((m) => (lockedMech ? m.id === lockedMech.id : true))
       .map((m) => ({ ...m, dist: kmBetween(m.pos, driverPos) }))
@@ -565,10 +677,10 @@ export default function App() {
             className="mt-1 w-full rounded-xl border-2 px-4 py-2.5 text-sm outline-none" style={{ borderColor: "var(--border-soft)" }} />
         </label>
 
-        <div className="mb-4 rounded-xl border-2 border-dashed p-3 text-xs" style={{ borderColor: problem === "idk" ? ORANGE : "var(--border-soft)", background: problem === "idk" ? "#FDF0EA" : "white" }}>
+        <div className="mb-4 rounded-xl border-2 border-dashed p-3 text-xs" style={{ borderColor: problem === "idk" ? ORANGE : "var(--border-soft)", background: problem === "idk" ? "var(--tint-orange)" : "var(--card-bg)" }}>
           <div className="font-bold mb-1" style={{ color: INK }}>📷 {t("Add a photo", "ፎቶ ጨምር")} {problem === "idk" && <span style={{ color: ORANGE }}>· {t("recommended!", "ይመከራል!")}</span>}</div>
           <p className="text-gray-500 mb-2">{t("Snap the warning light or damage — mechanics can quote before driving out.", "የማስጠንቀቂያ መብራቱን ወይም ጉዳቱን ፎቶ ያንሱ።")}</p>
-          <input type="file" accept="image/*" onChange={readFile(setPhoto, "photo")} />
+          <input type="file" accept="image/*" capture="environment" onChange={readFile(setPhoto, "photo")} />
           {formErrors.photo && <div className="font-semibold mt-1" style={{ color: RED }}>⚠ {formErrors.photo}</div>}
           {photo && <img src={photo} alt="problem" className="mt-2 rounded-lg max-h-32" />}
         </div>
@@ -640,26 +752,27 @@ export default function App() {
     return (
       <Shell {...shellProps}>
         {st === "nomech" ? (
-          <div className="text-center rounded-3xl p-8 mt-4" style={{ background: "#FFF7E8" }}>
+          <div className="text-center rounded-3xl p-8 mt-4" style={{ background: "var(--tint-yellow)" }}>
             <div className="text-5xl">😕</div>
             <h2 className="text-xl font-extrabold mt-2" style={{ color: INK }}>{t("No mechanics available yet", "እስካሁን መካኒክ የለም")}</h2>
             <p className="text-sm text-gray-600 mt-1 mb-4">{t("No mechanics have registered on GetMech in your area yet. Please try again later or call a garage directly.", "በአካባቢዎ የተመዘገበ መካኒክ የለም። እባክዎ ቆይተው ይሞክሩ።")}</p>
             <Btn variant="outline" full onClick={() => { setActive(null); setView("driverProblem"); }}>{t("Back", "ተመለስ")}</Btn>
           </div>
         ) : st === "broadcast" ? (
-          <div className="text-center rounded-3xl p-6 mt-4" style={{ background: "#FDECEC" }}>
+          <div className="text-center rounded-3xl p-6 mt-4" style={{ background: "var(--tint-red)" }}>
             <div className="text-5xl animate-pulse">🚨</div>
             <h2 className="text-xl font-extrabold mt-2" style={{ color: RED }}>{t("Alerting all mechanics near", "ማስጠንቀቂያ በመላክ ላይ")} {driverArea}…</h2>
             <p className="text-sm text-gray-600 mt-1 mb-4">{t("The first available mechanic will take your job.", "የመጀመሪያው ነጻ መካኒክ ስራዎን ይወስዳል።")}</p>
             <MapView driverPos={driverPos} mechanics={mechanics} height={260} />
+            <button className="mt-4 text-xs underline text-gray-500" onClick={cancelRequest}>{t("Cancel request", "ጥያቄ ሰርዝ")}</button>
           </div>
         ) : (
           <>
             <div className="flex items-center gap-1 mb-4 mt-2">
               {steps.map((s, i) => (
                 <div key={s.id} className="flex-1 text-center">
-                  <div className="h-1.5 rounded-full mb-1" style={{ background: i <= stepIdx ? G : "#D8E4DE" }} />
-                  <span className="text-[10px] font-semibold" style={{ color: i <= stepIdx ? G_DARK : "#9CBFB0" }}>{t(s.en, s.am)}</span>
+                  <div className="h-1.5 rounded-full mb-1" style={{ background: i <= stepIdx ? G : "var(--track-off)" }} />
+                  <span className="text-[10px] font-semibold" style={{ color: i <= stepIdx ? G_DARK : "var(--track-off-text)" }}>{t(s.en, s.am)}</span>
                 </div>
               ))}
             </div>
@@ -702,25 +815,38 @@ export default function App() {
                 <div className="mt-3"><Btn full variant="orange" onClick={() => setPayOpen(true)}>💳 {t("Job done — pay now", "ተጠናቋል — ክፈል")}</Btn></div>
               )}
 
+              {(st === "requested" || st === "accepted" || st === "otw") && (
+                <button className="mt-3 text-xs underline text-gray-400 block mx-auto" onClick={cancelRequest}>{t("Cancel request", "ጥያቄ ሰርዝ")}</button>
+              )}
+
               {paid && !rated && (
                 <div className="mt-4 text-center">
                   <div className="font-bold mb-1" style={{ color: INK }}>{t("Rate", "ደረጃ ስጥ")} {m.name.split(" ")[0]}</div>
                   <div className="flex justify-center">
-                    <StarPick onChange={(n) => {
-                      setRated(true);
-                      let updatedMech = null;
-                      const nextMechs = mechanics.map((x) => {
-                        if (x.id !== m.id) return x;
-                        updatedMech = { ...x, rating: Math.round(((x.rating * x.jobs + n) / (x.jobs + 1)) * 10) / 10, jobs: x.jobs + 1 };
-                        return updatedMech;
-                      });
-                      setMechanics(nextMechs);
-                      if (updatedMech) dbUpsert("mechanics", updatedMech);
-                      const job = { id: Date.now(), driverPhone: user.phone, driverName: user.name, mechId: m.id, mechName: m.name, problem: active.problem, price: active.price ?? "—", rating: n, pay: paid, date: new Date().toLocaleDateString() };
-                      setHistory([job, ...history]);
-                      dbUpsert("jobs", job);
-                    }} />
+                    <StarPick onChange={(n) => setPendingRating(n)} />
                   </div>
+                  {pendingRating != null && (
+                    <div className="mt-3 text-left max-w-xs mx-auto">
+                      <textarea value={reviewText} onChange={(e) => setReviewText(e.target.value)} rows={2}
+                        placeholder={t("Optional: share more (e.g. arrived on time, fair price)", "አማራጭ፦ የበለጠ ያካፍሉ")}
+                        className="w-full rounded-xl border-2 px-3 py-2 text-sm" style={{ borderColor: "var(--border-soft)" }} />
+                      <Btn full onClick={() => {
+                        setRated(true);
+                        let updatedMech = null;
+                        const nextMechs = mechanics.map((x) => {
+                          if (x.id !== m.id) return x;
+                          updatedMech = { ...x, rating: Math.round(((x.rating * x.jobs + pendingRating) / (x.jobs + 1)) * 10) / 10, jobs: x.jobs + 1 };
+                          return updatedMech;
+                        });
+                        setMechanics(nextMechs);
+                        if (updatedMech) dbUpsert("mechanics", updatedMech);
+                        const job = { id: Date.now(), driverPhone: user.phone, driverName: user.name, mechId: m.id, mechName: m.name, problem: active.problem, price: active.price ?? "—", rating: pendingRating, review: reviewText.trim() || null, pay: paid, date: new Date().toLocaleDateString() };
+                        setHistory([job, ...history]);
+                        dbUpsert("jobs", job);
+                        setPendingRating(null); setReviewText("");
+                      }}>{t("Submit review", "ግምገማ አስገባ")}</Btn>
+                    </div>
+                  )}
                 </div>
               )}
               {rated && (
@@ -756,20 +882,41 @@ export default function App() {
   /* ═══ MECHANIC DASHBOARD ═══ */
   if (view === "mechHome") {
     const mine = mechanics.find((m) => m.id === user.id) || user;
-    const sorted = [...requests].sort((a, b) => (b.sos ? 1 : 0) - (a.sos ? 1 : 0));
+    const sorted = [...requests].filter((r) => !declinedIds.has(r.id)).sort((a, b) => (b.sos ? 1 : 0) - (a.sos ? 1 : 0));
     const myHistory = history.filter((h) => h.mechId === user.id);
     return (
       <Shell {...shellProps}>
         {!mine.verified && (
-          <div className="mb-4 rounded-2xl p-3 text-xs flex items-center gap-2" style={{ background: "#FFF7E8" }}>
+          <div className="mb-4 rounded-2xl p-3 text-xs flex items-center gap-2" style={{ background: "var(--tint-yellow)" }}>
             🪪 <span>{mine.licensePending
               ? t("Your license is under review — the Verified badge unlocks after approval.", "ፍቃድዎ በግምገማ ላይ ነው።")
               : t("Upload your trade license to get the Verified badge (3× more jobs).", "የንግድ ፍቃድዎን ይስቀሉ።")}</span>
           </div>
         )}
 
-        <h2 className="text-2xl font-extrabold" style={{ color: INK }}>{t("Requests near", "ጥያቄዎች በ")} {mine.area}</h2>
-        <p className="text-sm text-gray-500 mb-3">{t("Accept a request to see the driver's contact info.", "የአሽከርካሪውን መረጃ ለማየት ስራውን ይቀበሉ።")}</p>
+        <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+          <div>
+            <h2 className="text-2xl font-extrabold" style={{ color: INK }}>{t("Requests near", "ጥያቄዎች በ")} {mine.area}</h2>
+            <p className="text-sm text-gray-500">{t("Accept a request to see the driver's contact info.", "የአሽከርካሪውን መረጃ ለማየት ስራውን ይቀበሉ።")}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button onClick={toggleAvailable}
+              className="text-xs font-bold px-3 py-1.5 rounded-full border-2 flex items-center gap-1.5"
+              style={{ borderColor: mine.available === false ? "var(--border)" : G, color: mine.available === false ? "var(--muted-500)" : G }}>
+              <span className="w-2 h-2 rounded-full" style={{ background: mine.available === false ? "var(--muted-400)" : G }} />
+              {mine.available === false ? t("Offline", "ከመስመር ውጭ") : t("Online", "በመስመር ላይ")}
+            </button>
+            <button onClick={() => {
+              setForm({ ...form, area: mine.area });
+              setMechPrices(Object.fromEntries(Object.entries(mine.services || {}).map(([k, v]) => [k, String(v)])));
+              setMechNeg(mine.neg || {});
+              setTowPerKm(String(mine.towPerKm || 100));
+              setView("mechEditProfile");
+            }} className="text-xs font-bold px-3 py-1.5 rounded-full border-2" style={{ borderColor: G, color: G }}>
+              ✎ {t("Edit profile", "መገለጫ አርትዕ")}
+            </button>
+          </div>
+        </div>
         <div className="mb-4"><MapView driverPos={mine.pos} mechanics={mechanics} height={240} /></div>
 
         <div className="space-y-3 mb-8">
@@ -794,13 +941,18 @@ export default function App() {
                     {r.photoUrl && <img src={r.photoUrl} alt="" className="mt-2 rounded-lg max-h-24" />}
                   </div>
                   {r.status === "open" ? (
-                    <Btn variant={r.sos ? "red" : "orange"} onClick={() => {
-                      const updated = { ...r, status: "accepted", by: user.id, stage: "accepted" };
-                      setRequests(requests.map((x) => x.id === r.id ? updated : x));
-                      dbUpsert("requests", updated);
-                    }}>
-                      {r.sos ? t("Respond to SOS", "ለSOS ምላሽ") : t("Accept job", "ስራ ተቀበል")}
-                    </Btn>
+                    <div className="flex gap-2 items-center">
+                      <button className="text-xs text-gray-400 underline shrink-0" onClick={() => setDeclinedIds((prev) => new Set(prev).add(r.id))}>
+                        {t("Decline", "አትቀበል")}
+                      </button>
+                      <Btn variant={r.sos ? "red" : "orange"} onClick={() => {
+                        const updated = { ...r, status: "accepted", by: user.id, stage: "accepted" };
+                        setRequests(requests.map((x) => x.id === r.id ? updated : x));
+                        dbUpsert("requests", updated);
+                      }}>
+                        {r.sos ? t("Respond to SOS", "ለSOS ምላሽ") : t("Accept job", "ስራ ተቀበል")}
+                      </Btn>
+                    </div>
                   ) : isMine ? (
                     <div className="text-right">
                       <div className="text-sm bg-green-50 rounded-xl px-4 py-2 mb-2">
@@ -841,12 +993,42 @@ export default function App() {
               <h3 className="font-extrabold" style={{ color: INK }}>{t("Rate driver", "አሽከርካሪውን ደረጃ ስጥ")} {rateDriver.driver}</h3>
               <p className="text-xs text-gray-500 mb-2">{t("Ratings keep the platform safe for both sides.", "ደረጃዎች መድረኩን ደህንነቱ የተጠበቀ ያደርጋሉ።")}</p>
               <div className="flex justify-center">
-                <StarPick onChange={(n) => {
-                  const job = { id: Date.now(), driverPhone: rateDriver.phone, driverName: rateDriver.driver, mechId: user.id, mechName: user.name, problem: rateDriver.problem, price: "—", rating: n, pay: "—", date: new Date().toLocaleDateString() };
-                  setHistory([job, ...history]);
-                  dbUpsert("jobs", job);
-                  setRateDriver(null);
-                }} />
+                <StarPick onChange={(n) => setMechPendingRating(n)} />
+              </div>
+              {mechPendingRating != null && (
+                <div className="mt-3 text-left">
+                  <textarea value={mechReviewText} onChange={(e) => setMechReviewText(e.target.value)} rows={2}
+                    placeholder={t("Optional: share more (e.g. respectful, on time)", "አማራጭ፦ የበለጠ ያካፍሉ")}
+                    className="w-full rounded-xl border-2 px-3 py-2 text-sm" style={{ borderColor: "var(--border-soft)" }} />
+                  <Btn full onClick={() => {
+                    const job = { id: Date.now(), driverPhone: rateDriver.phone, driverName: rateDriver.driver, mechId: user.id, mechName: user.name, problem: rateDriver.problem, price: "—", rating: mechPendingRating, review: mechReviewText.trim() || null, pay: "—", date: new Date().toLocaleDateString() };
+                    setHistory([job, ...history]);
+                    dbUpsert("jobs", job);
+                    setRateDriver(null);
+                    setMechPendingRating(null); setMechReviewText("");
+                  }}>{t("Submit review", "ግምገማ አስገባ")}</Btn>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {reportingJob && (
+          <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[2000] p-4">
+            <div className="bg-white rounded-3xl p-6 w-full max-w-sm">
+              <h3 className="font-extrabold mb-1" style={{ color: INK }}>🚩 {t("Report a problem", "ችግር ሪፖርት አድርግ")}</h3>
+              <p className="text-xs text-gray-500 mb-3">{t("This goes to GetMech admins for review — not shown publicly.", "ይህ ለGetMech አስተዳዳሪዎች ብቻ ይላካል።")}</p>
+              <textarea value={reportText} onChange={(e) => setReportText(e.target.value)} rows={4}
+                placeholder={t("What happened?", "ምን ተከሰተ?")}
+                className="w-full rounded-xl border-2 px-3 py-2 text-sm mb-3" style={{ borderColor: "var(--border-soft)" }} />
+              <div className="flex gap-2">
+                <Btn variant="outline" onClick={() => { setReportingJob(null); setReportText(""); }}>{t("Cancel", "ሰርዝ")}</Btn>
+                <Btn full variant="red" disabled={!reportText.trim()} onClick={() => {
+                  const updated = { ...reportingJob, disputed: true, disputeNote: reportText.trim(), disputeBy: user.role };
+                  setHistory(history.map((h) => (h.id === updated.id ? updated : h)));
+                  dbUpsert("jobs", updated);
+                  setReportingJob(null); setReportText("");
+                }}>{t("Submit report", "ሪፖርት አስገባ")}</Btn>
               </div>
             </div>
           </div>
@@ -914,9 +1096,17 @@ export default function App() {
           <>
             <h3 className="text-lg font-extrabold mb-2" style={{ color: INK }}>🕘 {t("Completed jobs", "የተጠናቀቁ ስራዎች")}</h3>
             {myHistory.map((h) => (
-              <div key={h.id} className="bg-white border-2 rounded-xl p-3 mb-2 text-sm flex justify-between" style={{ borderColor: "var(--border)" }}>
-                <div><b>{pGet(h.problem).icon} {pName(h.problem)}</b> · {h.driverName}<div className="text-xs text-gray-500">{h.date}</div></div>
-                <div className="text-amber-500 text-xs self-center">{"★".repeat(h.rating)}</div>
+              <div key={h.id} className="bg-white border-2 rounded-xl p-3 mb-2 text-sm" style={{ borderColor: "var(--border)" }}>
+                <div className="flex justify-between">
+                  <div><b>{pGet(h.problem).icon} {pName(h.problem)}</b> · {h.driverName}<div className="text-xs text-gray-500">{h.date}</div></div>
+                  <div className="text-amber-500 text-xs self-center">{"★".repeat(h.rating)}</div>
+                </div>
+                {h.review && <p className="text-xs text-gray-500 mt-1.5 italic">"{h.review}"</p>}
+                {h.disputed ? (
+                  <p className="text-[11px] mt-1.5 font-semibold" style={{ color: RED }}>🚩 {t("Reported — an admin will review this", "ተመዝግቧል — አስተዳዳሪ ይገመግማል")}</p>
+                ) : (
+                  <button className="text-[11px] underline text-gray-400 mt-1.5" onClick={() => setReportingJob(h)}>{t("Report a problem", "ችግር ሪፖርት አድርግ")}</button>
+                )}
               </div>
             ))}
           </>
@@ -926,6 +1116,59 @@ export default function App() {
   }
 
   /* ═══ MECHANIC LOGIN (returning mechanics, when Supabase is connected) ═══ */
+  /* ═══ MECHANIC: EDIT PROFILE ═══ */
+  if (view === "mechEditProfile") {
+    const mine = mechanics.find((m) => m.id === user.id) || user;
+    return (
+      <Shell {...shellProps}>
+        <Card title={t("Edit profile", "መገለጫ አርትዕ")} subtitle={t("Update your area, prices, and towing rate.", "አካባቢዎን፣ ዋጋዎችን እና የመጎተቻ ዋጋን ያዘምኑ።")}>
+          <AreaSelect label={t("Your base area", "መነሻ አካባቢዎ")} value={form.area ?? mine.area} onChange={(a) => setForm({ ...form, area: a })} />
+          <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: G_DARK }}>
+            {t("Services, prices (ETB) & negotiable", "አገልግሎቶች እና ዋጋ (ብር)")}
+          </div>
+          <div className="grid grid-cols-2 gap-2 mb-4">
+            {PROBLEMS.map((p) => (
+              <div key={p.id} className="text-xs border-2 rounded-xl p-2" style={{ borderColor: "var(--border)" }}>
+                <span className="text-gray-600 font-semibold">{p.icon} {pName(p.id)}</span>
+                <input type="number" placeholder="ETB" value={mechPrices[p.id] || ""}
+                  onChange={(e) => setMechPrices({ ...mechPrices, [p.id]: e.target.value })}
+                  className="mt-1 w-full rounded-lg border-2 px-2 py-1.5" style={{ borderColor: "var(--border-soft)" }} />
+                <label className="flex items-center gap-1 mt-1 text-[10px] text-gray-500">
+                  <input type="checkbox" checked={!!mechNeg[p.id]} onChange={(e) => setMechNeg({ ...mechNeg, [p.id]: e.target.checked })} />
+                  {t("negotiable", "ሊደራደር")}
+                </label>
+                {p.id === "towing" && (
+                  <div className="flex items-center gap-1 mt-1">
+                    <span className="text-[10px] text-gray-500">+ETB/km</span>
+                    <input type="number" value={towPerKm} onChange={(e) => setTowPerKm(e.target.value)}
+                      className="w-14 rounded border px-1 py-0.5" style={{ borderColor: "var(--border-soft)" }} />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            <Btn variant="outline" onClick={() => setView("mechHome")}>{t("Cancel", "ሰርዝ")}</Btn>
+            <Btn full onClick={() => {
+              const services = {};
+              Object.entries(mechPrices).forEach(([k, v]) => { if (v) services[k] = Number(v); });
+              const area = form.area ?? mine.area;
+              const updated = {
+                ...mine, area,
+                pos: { lat: AREAS[area].lat + 0.001, lng: AREAS[area].lng + 0.001 },
+                towPerKm: Number(towPerKm) || 100, services, neg: mechNeg,
+              };
+              setMechanics(mechanics.map((x) => (x.id === updated.id ? updated : x)));
+              setUser({ ...user, area, towPerKm: updated.towPerKm, services, neg: mechNeg });
+              dbUpsert("mechanics", updated, updated.owner_id);
+              setView("mechHome");
+            }}>{t("Save changes", "ለውጦችን አስቀምጥ")}</Btn>
+          </div>
+        </Card>
+      </Shell>
+    );
+  }
+
   if (view === "mechLogin")
     return (
       <Shell {...shellProps}>
@@ -934,6 +1177,27 @@ export default function App() {
             <p className="text-sm" style={{ color: RED }}>
               {t("Supabase isn't connected on this deployment, so there are no mechanic accounts to log into yet.", "Supabase አልተገናኘም።")}
             </p>
+          ) : forgotMode ? (
+            forgotSent ? (
+              <>
+                <p className="text-sm mb-4" style={{ color: G_DARK }}>
+                  {t("Check your email for a link to reset your password.", "የይለፍ ቃልዎን ለመቀየር ኢሜይልዎን ይመልከቱ።")}
+                </p>
+                <button className="text-xs underline text-gray-400" onClick={() => { setForgotMode(false); setForgotSent(false); }}>
+                  {t("Back to log in", "ወደ መግቢያ ተመለስ")}
+                </button>
+              </>
+            ) : (
+              <>
+                <Field label={t("Email", "ኢሜይል")} type="email" value={forgotEmail} onChange={(e) => setForgotEmail(e.target.value)} autoComplete="username" error={forgotError} />
+                <Btn full disabled={!forgotEmail || forgotBusy} onClick={sendPasswordReset}>
+                  {forgotBusy ? t("Sending…", "በመላክ ላይ…") : t("Send reset link", "የመቀየሪያ ማገናኛ ላክ")}
+                </Btn>
+                <button className="mt-3 text-xs underline text-gray-400" onClick={() => setForgotMode(false)}>
+                  {t("Back to log in", "ወደ መግቢያ ተመለስ")}
+                </button>
+              </>
+            )
           ) : (
             <>
               <Field label={t("Email", "ኢሜይል")} type="email" value={mechLoginEmail} onChange={(e) => setMechLoginEmail(e.target.value)} autoComplete="username" />
@@ -941,9 +1205,36 @@ export default function App() {
               <Btn full disabled={!mechLoginEmail || !mechLoginPassword || mechLoginBusy} onClick={mechLogin}>
                 {mechLoginBusy ? t("Signing in…", "በመግባት ላይ…") : t("Sign in", "ግባ")}
               </Btn>
-              <button className="mt-3 text-xs underline text-gray-400" onClick={() => { resetAuthForm(); setView("mechAuth"); }}>
-                {t("New mechanic? Register instead", "አዲስ መካኒክ ነዎት? ይመዝገቡ")}
-              </button>
+              <div className="flex items-center justify-between mt-3">
+                <button className="text-xs underline text-gray-400" onClick={() => { resetAuthForm(); setView("mechAuth"); }}>
+                  {t("New mechanic? Register instead", "አዲስ መካኒክ ነዎት? ይመዝገቡ")}
+                </button>
+                <button className="text-xs underline text-gray-400" onClick={() => setForgotMode(true)}>
+                  {t("Forgot password?", "የይለፍ ቃል ረሱ?")}
+                </button>
+              </div>
+            </>
+          )}
+        </Card>
+      </Shell>
+    );
+
+  /* ═══ SET NEW PASSWORD (landed here from the email reset link) ═══ */
+  if (view === "mechResetPassword")
+    return (
+      <Shell {...shellProps}>
+        <Card title={t("Set a new password", "አዲስ የይለፍ ቃል ያዘጋጁ")} subtitle={t("Choose a new password for your mechanic account.", "ለመካኒክ መለያዎ አዲስ የይለፍ ቃል ይምረጡ።")}>
+          {resetDone ? (
+            <>
+              <p className="text-sm mb-4" style={{ color: G_DARK }}>{t("Password updated. You can log in now.", "የይለፍ ቃል ተቀይሯል። አሁን መግባት ይችላሉ።")}</p>
+              <Btn full onClick={() => { window.location.hash = ""; setView("mechLogin"); }}>{t("Go to log in", "ወደ መግቢያ ሂድ")}</Btn>
+            </>
+          ) : (
+            <>
+              <Field label={t("New password", "አዲስ የይለፍ ቃል")} type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" error={resetError} />
+              <Btn full disabled={!newPassword || newPassword.length < 8 || resetBusy} onClick={updatePassword}>
+                {resetBusy ? t("Saving…", "በማስቀመጥ ላይ…") : t("Save new password", "አዲስ የይለፍ ቃል አስቀምጥ")}
+              </Btn>
             </>
           )}
         </Card>
@@ -952,6 +1243,7 @@ export default function App() {
 
   /* ═══ ADMIN LOGIN (hidden — reach via /#admin, not linked in the UI) ═══ */
   if (view === "adminLogin")
+
     return (
       <div className="min-h-screen flex items-center justify-center px-6" style={{ background: "var(--bg)", fontFamily: "system-ui, sans-serif" }}>
         <div className="max-w-sm w-full bg-white rounded-3xl shadow-sm border-2 p-6" style={{ borderColor: "var(--border)" }}>
@@ -1039,6 +1331,7 @@ export default function App() {
                     <div className="text-xs text-gray-400 mb-3">Loading ID details…</div>
                   )}
                   <Btn sm onClick={() => setMechVerified(m, true)}>✓ Approve — mark Verified</Btn>
+                  <Btn sm variant="red" onClick={() => deleteMechanic(m)}>Delete</Btn>
                 </div>
               );
             })}
@@ -1047,17 +1340,79 @@ export default function App() {
           <h3 className="text-sm font-bold uppercase tracking-wide mb-2" style={{ color: G_DARK }}>
             Verified ({verified.length})
           </h3>
-          <div className="space-y-3">
+          <div className="space-y-3 mb-8">
             {verified.map((m) => (
-              <div key={m.id} className="rounded-2xl border-2 p-4 bg-white flex items-center justify-between" style={{ borderColor: "var(--border)" }}>
+              <div key={m.id} className="rounded-2xl border-2 p-4 bg-white flex items-center justify-between flex-wrap gap-2" style={{ borderColor: m.suspended ? RED : "var(--border)" }}>
                 <div>
-                  <div className="font-bold" style={{ color: INK }}>{m.name} <VerifiedBadge t={t} /></div>
+                  <div className="font-bold" style={{ color: INK }}>
+                    {m.name} <VerifiedBadge t={t} />
+                    {m.suspended && <span className="ml-1.5 text-[10px] px-2 py-0.5 rounded-full text-white" style={{ background: RED }}>SUSPENDED</span>}
+                  </div>
                   <div className="text-xs text-gray-500">{m.area} · {m.jobs} jobs · ★ {m.rating}</div>
                 </div>
-                <Btn sm variant="outline" onClick={() => setMechVerified(m, false)}>Revoke</Btn>
+                <div className="flex gap-2">
+                  <Btn sm variant="outline" onClick={() => setMechVerified(m, false)}>Revoke</Btn>
+                  <Btn sm variant={m.suspended ? "solid" : "orange"} onClick={() => toggleSuspend(m)}>{m.suspended ? "Unsuspend" : "Suspend"}</Btn>
+                  <Btn sm variant="red" onClick={() => deleteMechanic(m)}>Delete</Btn>
+                </div>
               </div>
             ))}
           </div>
+
+          <h3 className="text-sm font-bold uppercase tracking-wide mb-2" style={{ color: RED }}>
+            🚩 Disputes ({history.filter((h) => h.disputed).length})
+          </h3>
+          <div className="space-y-3 mb-8">
+            {history.filter((h) => h.disputed).length === 0 && <p className="text-sm text-gray-400">None reported.</p>}
+            {history.filter((h) => h.disputed).map((h) => (
+              <div key={h.id} className="rounded-2xl border-2 p-4 bg-white text-sm" style={{ borderColor: RED }}>
+                <div className="font-bold" style={{ color: INK }}>{pGet(h.problem)?.icon} {pName(h.problem)} · {h.driverName} ↔ {h.mechName}</div>
+                <div className="text-xs text-gray-500 mb-1">{h.date} · reported by {h.disputeBy}</div>
+                <p className="text-xs" style={{ color: RED }}>"{h.disputeNote}"</p>
+              </div>
+            ))}
+          </div>
+
+          <h3 className="text-sm font-bold uppercase tracking-wide mb-2" style={{ color: G_DARK }}>
+            Platform activity
+          </h3>
+          <div className="rounded-2xl border-2 p-4 bg-white mb-3 text-sm" style={{ borderColor: "var(--border)" }}>
+            <div className="grid grid-cols-3 gap-3 text-center mb-3">
+              <div><div className="text-2xl font-extrabold" style={{ color: G }}>{mechanics.length}</div><div className="text-xs text-gray-500">mechanics</div></div>
+              <div><div className="text-2xl font-extrabold" style={{ color: G }}>{requests.length}</div><div className="text-xs text-gray-500">open requests</div></div>
+              <div><div className="text-2xl font-extrabold" style={{ color: G }}>{history.length}</div><div className="text-xs text-gray-500">completed jobs</div></div>
+            </div>
+            <div className="text-xs text-gray-400 border-t pt-2" style={{ borderColor: "var(--border)" }}>
+              Data source: {hasSupabase ? "Supabase (shared across devices)" : "⚠ Local demo mode — data stays on this browser only, nothing is shared. Set VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY on your deployment to fix this."}
+            </div>
+          </div>
+
+          {requests.length > 0 && (
+            <>
+              <h4 className="text-xs font-bold uppercase tracking-wide mb-2 text-gray-500">Open requests</h4>
+              <div className="space-y-2 mb-6">
+                {requests.map((r) => (
+                  <div key={r.id} className="rounded-xl border-2 p-3 bg-white text-xs" style={{ borderColor: "var(--border)" }}>
+                    <b>{r.name}</b> · {r.phone || r.email} · {pGet(r.problem)?.icon} {pName(r.problem)} · {r.area}
+                    {r.sos && <span className="ml-1 font-bold" style={{ color: RED }}>🚨 SOS</span>}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {history.length > 0 && (
+            <>
+              <h4 className="text-xs font-bold uppercase tracking-wide mb-2 text-gray-500">Recent completed jobs</h4>
+              <div className="space-y-2">
+                {history.slice(0, 15).map((h) => (
+                  <div key={h.id} className="rounded-xl border-2 p-3 bg-white text-xs" style={{ borderColor: "var(--border)" }}>
+                    {pGet(h.problem)?.icon} {pName(h.problem)} · {h.driverName} → {h.mechName} · {h.date}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </main>
       </div>
     );

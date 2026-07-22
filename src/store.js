@@ -24,13 +24,16 @@ export async function dbLoad() {
 }
 
 export function dbUpsert(table, row, ownerId) {
-  if (!hasSupabase || !row?.id) return;
+  if (!hasSupabase || !row?.id) return Promise.resolve({ ok: true });
   const record = { id: row.id, data: row };
   if (ownerId) record.owner_id = ownerId;
-  supabase
+  return supabase
     .from(table)
     .upsert(record)
-    .then(({ error }) => error && console.error(`Supabase upsert ${table}:`, error));
+    .then(({ error }) => {
+      if (error) { console.error(`Supabase upsert ${table}:`, error); return { ok: false, error }; }
+      return { ok: true };
+    });
 }
 
 export function dbDelete(table, id) {
@@ -77,9 +80,12 @@ export async function dbLoadAllMechanicIds() {
 }
 
 export function dbUpsertMechanicId(mechId, ownerId, data) {
-  if (!hasSupabase || !mechId || !ownerId) return;
-  supabase.from("mechanic_ids").upsert({ id: mechId, owner_id: ownerId, data })
-    .then(({ error }) => error && console.error("Supabase upsert mechanic_ids:", error));
+  if (!hasSupabase || !mechId || !ownerId) return Promise.resolve({ ok: true });
+  return supabase.from("mechanic_ids").upsert({ id: mechId, owner_id: ownerId, data })
+    .then(({ error }) => {
+      if (error) { console.error("Supabase upsert mechanic_ids:", error); return { ok: false, error }; }
+      return { ok: true };
+    });
 }
 
 /* Used when a mechanic logs back in — finds their own listing by the

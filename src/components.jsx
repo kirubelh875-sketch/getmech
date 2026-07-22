@@ -191,7 +191,7 @@ export function IdSection({ t, idTypes, idType, setIdType, idNumber, setIdNumber
       </div>
       {error && <div className="font-semibold mb-1" style={{ color: RED }}>⚠ {error}</div>}
       <div className="text-gray-500 mb-1">{t("Photo of your ID (front side)", "የመታወቂያዎ ፎቶ (የፊት ገጽ)")}</div>
-      <input type="file" accept="image/*" onChange={onIdPhoto} />
+      <input type="file" accept="image/*" capture="environment" onChange={onIdPhoto} />
       {photoError && <div className="font-semibold mt-1" style={{ color: RED }}>⚠ {photoError}</div>}
       {idPhoto && <img src={idPhoto} alt="ID" className="mt-2 rounded-lg max-h-20" />}
       <p className="text-[10px] text-gray-400 mt-1.5">
