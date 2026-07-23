@@ -1,7 +1,10 @@
 /* Real interactive map — Leaflet + OpenStreetMap (no API key needed).
-   Shows real Addis Ababa tiles, GPS location, mechanic markers, and a
-   live-moving mechanic during tracking. */
-import { useEffect } from "react";
+   Shows real Addis Ababa tiles, GPS location, mechanic markers, a
+   live-moving mechanic during tracking, smoothly animated between GPS
+   pings, and a real road-following route via OSRM (free, no API key —
+   https://project-osrm.org). Falls back to a straight dashed line if
+   the routing request fails or hasn't loaded yet. */
+import { useEffect, useRef, useState } from "react";
 import { MapContainer, TileLayer, Marker, Polyline, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -27,23 +30,74 @@ function Recenter({ center, zoom }) {
   return null;
 }
 
+/* Smoothly glides from the last known position to a new one over
+   `duration` ms whenever `target` changes, instead of the marker
+   jumping between GPS pings. */
+function useAnimatedPosition(target, duration = 2500) {
+  const [pos, setPos] = useState(target);
+  const fromRef = useRef(target);
+  const rafRef = useRef(null);
+  useEffect(() => {
+    if (!target) return;
+    const from = fromRef.current || target;
+    const start = performance.now();
+    cancelAnimationFrame(rafRef.current);
+    function step(now) {
+      const p = Math.min(1, (now - start) / duration);
+      setPos({ lat: from.lat + (target.lat - from.lat) * p, lng: from.lng + (target.lng - from.lng) * p });
+      if (p < 1) rafRef.current = requestAnimationFrame(step);
+      else fromRef.current = target;
+    }
+    rafRef.current = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafRef.current);
+  }, [target?.lat, target?.lng]); // eslint-disable-line react-hooks/exhaustive-deps
+  return pos;
+}
+
+/* Fetches an actual road-following path between two points from OSRM's
+   free public routing server. Coordinates are rounded before use as a
+   dependency so tiny GPS jitter doesn't re-fetch on every ping. */
+function useRoadRoute(from, to) {
+  const [route, setRoute] = useState(null);
+  const fromKey = from ? `${from.lat.toFixed(3)},${from.lng.toFixed(3)}` : null;
+  const toKey = to ? `${to.lat.toFixed(3)},${to.lng.toFixed(3)}` : null;
+  useEffect(() => {
+    if (!from || !to) { setRoute(null); return; }
+    let cancelled = false;
+    const url = `https://router.project-osrm.org/route/v1/driving/${from.lng},${from.lat};${to.lng},${to.lat}?overview=full&geometries=geojson`;
+    fetch(url)
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        const coords = data?.routes?.[0]?.geometry?.coordinates;
+        setRoute(coords ? coords.map(([lng, lat]) => [lat, lng]) : null);
+      })
+      .catch(() => { if (!cancelled) setRoute(null); });
+    return () => { cancelled = true; };
+  }, [fromKey, toKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  return route;
+}
+
 /**
  * props:
  *  driverPos {lat,lng} — the customer's position
  *  mechanics [{id,name,pos,area,rating}] — pins
  *  activeMech — the mechanic on the job (highlighted)
- *  progress 0..1 — how far the active mechanic has travelled toward the driver
+ *  mechPos {lat,lng} — the mechanic's live GPS position, if known
+ *  progress 0..1 — fallback position along the route if mechPos isn't known yet
  *  onPick(latlng) — if set, clicking the map moves the driver pin
  *  height — css height (default 280)
  */
 export default function MapView({ driverPos, mechanics = [], activeMech, mechPos, progress = 0, onPick, height = 280, zoom = 13 }) {
   const center = driverPos || ADDIS_CENTER;
-  const moving = activeMech
+  const rawTarget = activeMech
     ? mechPos || {
         lat: activeMech.pos.lat + (driverPos.lat - activeMech.pos.lat) * progress,
         lng: activeMech.pos.lng + (driverPos.lng - activeMech.pos.lng) * progress,
       }
     : null;
+  const moving = useAnimatedPosition(rawTarget);
+  const roadRoute = useRoadRoute(activeMech ? rawTarget : null, driverPos);
 
   return (
     <div className="rounded-2xl overflow-hidden border-2" style={{ borderColor: "#E3EFEA", height }}>
@@ -75,8 +129,8 @@ export default function MapView({ driverPos, mechanics = [], activeMech, mechPos
         {activeMech && moving && (
           <>
             <Polyline
-              positions={[[moving.lat, moving.lng], [driverPos.lat, driverPos.lng]]}
-              pathOptions={{ color: ORANGE, dashArray: "8 8", weight: 3 }}
+              positions={roadRoute || [[moving.lat, moving.lng], [driverPos.lat, driverPos.lng]]}
+              pathOptions={roadRoute ? { color: ORANGE, weight: 4, opacity: 0.85 } : { color: ORANGE, dashArray: "8 8", weight: 3 }}
             />
             <Marker position={[moving.lat, moving.lng]} icon={activeMechIcon}>
               <Popup><b>{activeMech.name}</b> — on the way</Popup>

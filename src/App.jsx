@@ -358,7 +358,7 @@ export default function App() {
     const watchId = navigator.geolocation.watchPosition(
       (p) => {
         const now = Date.now();
-        if (now - lastSent < 7000) return;
+        if (now - lastSent < 3000) return;
         lastSent = now;
         const pos = { lat: p.coords.latitude, lng: p.coords.longitude };
         const current = requestsRef.current.find((r) => r.id === trackingReqId);
