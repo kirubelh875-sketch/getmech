@@ -61,6 +61,20 @@ export const ID_TYPES = [
 /* No fake seed data — the platform starts empty and fills up as real
    drivers and mechanics register. */
 
+/* Compass bearing from point a to point b, in degrees (0=N, 90=E). */
+export function bearingBetween(a, b) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const toDeg = (r) => (r * 180) / Math.PI;
+  const dLng = toRad(b.lng - a.lng);
+  const y = Math.sin(dLng) * Math.cos(toRad(b.lat));
+  const x = Math.cos(toRad(a.lat)) * Math.sin(toRad(b.lat)) - Math.sin(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.cos(dLng);
+  return (toDeg(Math.atan2(y, x)) + 360) % 360;
+}
+export function compassDir(deg) {
+  const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  return dirs[Math.round(deg / 45) % 8];
+}
+
 /* Form validation */
 export function isValidPhone(phone) {
   const cleaned = phone.replace(/[\s-]/g, "");

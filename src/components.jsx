@@ -1,7 +1,7 @@
 /* Shared UI — all components live at MODULE scope so React never
    remounts them mid-typing (this was the cause of the input bug). */
 import { useState } from "react";
-import { G, G_DARK, ORANGE, RED, INK, AREA_NAMES } from "./data.js";
+import { G, G_DARK, ORANGE, RED, INK, AREA_NAMES, bearingBetween, compassDir, kmBetween } from "./data.js";
 
 export function Pin({ size = 56 }) {
   return (
@@ -100,6 +100,31 @@ export function Card({ title, subtitle, children }) {
       <h2 className="text-xl font-extrabold" style={{ color: INK }}>{title}</h2>
       <p className="text-sm text-gray-500 mb-5">{subtitle}</p>
       {children}
+    </div>
+  );
+}
+
+export function CompassWidget({ from, to, t }) {
+  if (!from || !to) return null;
+  const bearing = bearingBetween(from, to);
+  const dist = kmBetween(from, to);
+  const gmapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${to.lat},${to.lng}&travelmode=driving`;
+  return (
+    <div className="rounded-2xl border-2 p-3 flex items-center gap-3 mt-2" style={{ borderColor: "var(--border-soft)", background: "var(--panel)" }}>
+      <svg width="44" height="44" viewBox="0 0 44 44" style={{ flexShrink: 0 }}>
+        <circle cx="22" cy="22" r="20" fill="var(--card-bg)" stroke="var(--border)" strokeWidth="2" />
+        <g transform={`rotate(${bearing} 22 22)`}>
+          <path d="M22 8 L28 26 L22 21 L16 26 Z" fill={ORANGE} />
+        </g>
+      </svg>
+      <div className="flex-1">
+        <div className="text-sm font-bold" style={{ color: INK }}>
+          {t("Head", "አቅጣጫ")} {compassDir(bearing)} · {dist} {t("km", "ኪ.ሜ")}
+        </div>
+        <a href={gmapsUrl} target="_blank" rel="noreferrer" className="text-xs underline font-semibold" style={{ color: G }}>
+          {t("Open turn-by-turn in Google Maps →", "በGoogle Maps ውስጥ ክፈት →")}
+        </a>
+      </div>
     </div>
   );
 }

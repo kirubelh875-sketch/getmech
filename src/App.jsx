@@ -1,13 +1,13 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   G, G_DARK, G_LIGHT, ORANGE, RED, INK,
   AREAS, PROBLEMS, ID_TYPES, pGet, kmBetween, nearestArea,
-  priceText, estPrice, isValidPhone, isValidEmail,
+  priceText, estPrice, isValidPhone, isValidEmail, bearingBetween,
   loadState, saveState, clearState, shrinkImage, ImageQualityError,
 } from "./data.js";
 import { supabase, hasSupabase } from "./supabase.js";
 import { dbLoad, dbUpsert, dbDelete, dbSubscribe, dbLoadMechanicIds, dbLoadAllMechanicIds, dbUpsertMechanicId, dbLoadMechanicByOwner } from "./store.js";
-import { Pin, Logo, Btn, Field, AreaSelect, Select, VerifiedBadge, StarPick, Card, Shell, IdSection, ThemeToggle, TermsCheckbox } from "./components.jsx";
+import { Pin, Logo, Btn, Field, AreaSelect, Select, VerifiedBadge, StarPick, Card, Shell, IdSection, ThemeToggle, TermsCheckbox, CompassWidget } from "./components.jsx";
 import MapView from "./MapView.jsx";
 
 /* All layout components are imported from module scope — nothing is
@@ -320,34 +320,58 @@ export default function App() {
     onLogout: logout,
   };
 
-  /* live tracking simulation */
+  /* Keep the driver's tracking screen in sync with what the mechanic is
+     actually doing (not a fake timer). "active.requestId" points at the
+     real row in `requests`, which updates live via dbSubscribe. */
   useEffect(() => {
-    if (view !== "driverTrack" || !active) return;
-    if (active.status === "broadcast") {
-      const id = setTimeout(() => {
-        const near = [...mechanics].sort((a, b) => kmBetween(a.pos, driverPos) - kmBetween(b.pos, driverPos))[0];
-        setActive((a) => (near ? { ...a, mech: near, status: "accepted" } : { ...a, status: "nomech" }));
-      }, 2600);
-      return () => clearTimeout(id);
-    }
-    if (active.status === "requested") {
-      const id = setTimeout(() => setActive((a) => ({ ...a, status: "accepted" })), 2200);
-      return () => clearTimeout(id);
-    }
-    if (active.status === "accepted") {
-      const id = setTimeout(() => setActive((a) => ({ ...a, status: "otw", progress: 0 })), 1800);
-      return () => clearTimeout(id);
-    }
-    if (active.status === "otw") {
-      const iv = setInterval(() => {
-        setActive((a) => {
-          const pr = Math.min(1, (a.progress || 0) + 0.012);
-          return { ...a, progress: pr, status: pr >= 1 ? "arrived" : "otw" };
-        });
-      }, 100);
-      return () => clearInterval(iv);
-    }
-  }, [view, active?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (view !== "driverTrack" || !active?.requestId) return;
+    const req = requests.find((r) => r.id === active.requestId);
+    if (!req) return; // mechanic marked it complete and it was removed
+    setActive((a) => {
+      if (!a) return a;
+      let mech = a.mech;
+      let status = a.status;
+      if (req.status === "open") {
+        status = a.sos ? "broadcast" : "requested";
+      } else if (req.status === "accepted") {
+        mech = mechanics.find((x) => x.id === req.by) || mech;
+        status = req.stage === "otw" ? "otw" : req.stage === "arrived" ? "arrived" : "accepted";
+      }
+      const mechPos = req.mechPos || null;
+      if (status === a.status && mech === a.mech && mechPos === a.mechPos) return a;
+      return { ...a, status, mech, mechPos };
+    });
+  }, [requests, view, active?.requestId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* Mechanic side: while a job is accepted or en route, periodically push
+     real GPS position onto that request so the driver's map moves for
+     real (throttled to avoid hammering the database). */
+  const requestsRef = useRef(requests);
+  useEffect(() => { requestsRef.current = requests; }, [requests]);
+  const trackingReq = user?.role === "mechanic"
+    ? requests.find((r) => r.by === user.id && (r.stage === "accepted" || r.stage === "otw"))
+    : null;
+  const trackingReqId = trackingReq?.id ?? null;
+  useEffect(() => {
+    if (!trackingReqId || !navigator.geolocation) return;
+    let lastSent = 0;
+    const watchId = navigator.geolocation.watchPosition(
+      (p) => {
+        const now = Date.now();
+        if (now - lastSent < 7000) return;
+        lastSent = now;
+        const pos = { lat: p.coords.latitude, lng: p.coords.longitude };
+        const current = requestsRef.current.find((r) => r.id === trackingReqId);
+        if (!current) return;
+        const merged = { ...current, mechPos: pos };
+        setRequests((prev) => prev.map((r) => (r.id === trackingReqId ? merged : r)));
+        dbUpsert("requests", merged);
+      },
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+    );
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [trackingReqId]);
 
   /* ═══ LANDING ═══ */
   if (view === "landing")
@@ -565,9 +589,10 @@ export default function App() {
 
         <button onClick={() => {
           setProblem("idk");
-          setActive({ id: Date.now(), sos: true, mech: null, status: "broadcast", progress: 0, problem: "idk", price: null });
+          const reqId = Date.now();
+          setActive({ id: reqId, requestId: reqId, sos: true, mech: null, status: "broadcast", mechPos: null, problem: "idk", price: null });
           setPaid(null); setRated(false);
-          const req = { id: Date.now(), driver: user.name, phone: user.phone, email: user.email, problem: "idk", area: driverArea, note: "🚨 SOS", time: t("just now", "አሁን"), status: "open", sos: true };
+          const req = { id: reqId, driver: user.name, phone: user.phone, email: user.email, problem: "idk", area: driverArea, pos: driverPos, note: "🚨 SOS", time: t("just now", "አሁን"), status: "open", sos: true };
           setRequests([req, ...requests]);
           dbUpsert("requests", req);
           setView("driverTrack");
@@ -711,9 +736,10 @@ export default function App() {
                   {problem === "idk" && <div className="text-[11px] text-gray-400">{t("diagnosis fee", "የምርመራ ክፍያ")}</div>}
                 </div>
                 <Btn onClick={() => {
-                  setActive({ id: Date.now(), sos: false, mech: m, status: "requested", progress: 0, problem, price: estPrice(m, problem, m.dist), note });
+                  const reqId = Date.now();
+                  setActive({ id: reqId, requestId: reqId, sos: false, mech: m, status: "requested", mechPos: null, problem, price: estPrice(m, problem, m.dist), note });
                   setPaid(null); setRated(false);
-                  const req = { id: Date.now(), driver: user.name, phone: user.phone, email: user.email, problem, area: driverArea, note: note || "—", time: t("just now", "አሁን"), status: "open", sos: false, photoUrl: photo };
+                  const req = { id: reqId, driver: user.name, phone: user.phone, email: user.email, problem, area: driverArea, pos: driverPos, mechId: m.id, note: note || "—", time: t("just now", "አሁን"), status: "open", sos: false, photoUrl: photo };
                   setRequests([req, ...requests]);
                   dbUpsert("requests", req);
                   setLockedMech(null);
@@ -738,8 +764,9 @@ export default function App() {
   if (view === "driverTrack" && active) {
     const st = active.status;
     const m = active.mech;
-    const dist = m ? kmBetween(m.pos, driverPos) : 0;
-    const etaMin = m ? Math.max(1, Math.round((dist / 30) * 60 * (1 - (active.progress || 0)))) : null;
+    const liveMechPos = active.mechPos || (m ? m.pos : null);
+    const dist = m ? kmBetween(liveMechPos, driverPos) : 0;
+    const etaMin = m ? Math.max(1, Math.round((dist / 30) * 60)) : null;
     const steps = [
       { id: "requested", en: "Requested", am: "ተጠይቋል" },
       { id: "accepted", en: "Accepted", am: "ተቀብሏል" },
@@ -777,8 +804,7 @@ export default function App() {
               ))}
             </div>
 
-            <MapView driverPos={driverPos} mechanics={mechanics} activeMech={m}
-              progress={st === "otw" ? active.progress : st === "arrived" || st === "done" ? 1 : 0} height={300} zoom={14} />
+            <MapView driverPos={driverPos} mechanics={mechanics} activeMech={m} mechPos={active.mechPos} height={300} zoom={14} />
 
             <div className="mt-3 bg-white rounded-3xl border-2 p-4" style={{ borderColor: "var(--border)" }}>
               <div className="flex items-center gap-3">
@@ -882,7 +908,10 @@ export default function App() {
   /* ═══ MECHANIC DASHBOARD ═══ */
   if (view === "mechHome") {
     const mine = mechanics.find((m) => m.id === user.id) || user;
-    const sorted = [...requests].filter((r) => !declinedIds.has(r.id)).sort((a, b) => (b.sos ? 1 : 0) - (a.sos ? 1 : 0));
+    const sorted = [...requests]
+      .filter((r) => !declinedIds.has(r.id))
+      .filter((r) => !r.mechId || r.mechId === user.id || r.by === user.id)
+      .sort((a, b) => (b.sos ? 1 : 0) - (a.sos ? 1 : 0));
     const myHistory = history.filter((h) => h.mechId === user.id);
     return (
       <Shell {...shellProps}>
@@ -982,6 +1011,9 @@ export default function App() {
                     <span className="text-xs text-gray-400 font-semibold">{t("Taken by another mechanic", "በሌላ መካኒክ ተይዟል")}</span>
                   )}
                 </div>
+                {isMine && (r.stage === "accepted" || r.stage === "otw") && (
+                  <CompassWidget from={mine.pos} to={r.pos || rPos} t={t} />
+                )}
               </div>
             );
           })}

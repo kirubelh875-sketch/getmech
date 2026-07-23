@@ -36,10 +36,10 @@ function Recenter({ center, zoom }) {
  *  onPick(latlng) — if set, clicking the map moves the driver pin
  *  height — css height (default 280)
  */
-export default function MapView({ driverPos, mechanics = [], activeMech, progress = 0, onPick, height = 280, zoom = 13 }) {
+export default function MapView({ driverPos, mechanics = [], activeMech, mechPos, progress = 0, onPick, height = 280, zoom = 13 }) {
   const center = driverPos || ADDIS_CENTER;
   const moving = activeMech
-    ? {
+    ? mechPos || {
         lat: activeMech.pos.lat + (driverPos.lat - activeMech.pos.lat) * progress,
         lng: activeMech.pos.lng + (driverPos.lng - activeMech.pos.lng) * progress,
       }
