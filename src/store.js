@@ -96,3 +96,36 @@ export async function dbLoadMechanicByOwner(ownerId) {
   if (error) { console.error("Supabase load mechanic by owner:", error); return null; }
   return data ? data.data : null;
 }
+
+/* Drivers table mirrors the mechanic pattern but is private end-to-end
+   (no public read policy) since drivers don't need to be listed. */
+export function dbUpsertDriver(driverId, ownerId, data) {
+  if (!hasSupabase || !driverId || !ownerId) return Promise.resolve({ ok: true });
+  return supabase.from("drivers").upsert({ id: driverId, owner_id: ownerId, data })
+    .then(({ error }) => {
+      if (error) { console.error("Supabase upsert drivers:", error); return { ok: false, error }; }
+      return { ok: true };
+    });
+}
+
+export async function dbLoadDriverByOwner(ownerId) {
+  if (!hasSupabase) return null;
+  const { data, error } = await supabase.from("drivers").select("id,data").eq("owner_id", ownerId).maybeSingle();
+  if (error) { console.error("Supabase load driver by owner:", error); return null; }
+  return data ? data.data : null;
+}
+
+/* Admin-only in practice — RLS limits this to rows the logged-in user
+   is allowed to see (all rows, if admin). */
+export async function dbLoadAllDrivers() {
+  if (!hasSupabase) return [];
+  const { data, error } = await supabase.from("drivers").select("id,data");
+  if (error) { console.error("Supabase load all drivers:", error); return []; }
+  return data.map((r) => ({ id: r.id, ...r.data }));
+}
+
+export function dbDeleteDriver(driverId) {
+  if (!hasSupabase) return;
+  supabase.from("drivers").delete().eq("id", driverId)
+    .then(({ error }) => error && console.error("Supabase delete driver:", error));
+}

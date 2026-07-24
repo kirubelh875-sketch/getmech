@@ -1,0 +1,13 @@
+{
+  "name": "GetMech — a mechanic, on the way",
+  "short_name": "GetMech",
+  "description": "Car trouble? We connect you with a mechanic in Addis Ababa.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7FBF9",
+  "theme_color": "#1B7A5E",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
