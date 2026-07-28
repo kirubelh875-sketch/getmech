@@ -129,3 +129,31 @@ export function dbDeleteDriver(driverId) {
   supabase.from("drivers").delete().eq("id", driverId)
     .then(({ error }) => error && console.error("Supabase delete driver:", error));
 }
+
+/* Validated cross-party actions — these call SECURITY DEFINER Postgres
+   functions that check the caller's real identity (auth.uid()) before
+   making the change, rather than relying on a broad table policy.
+   Each returns { ok, error? } so the caller can show a real error
+   instead of pretending it worked. */
+async function rpc(name, args) {
+  if (!hasSupabase) return { ok: true };
+  const { error } = await supabase.rpc(name, args);
+  if (error) { console.error(`Supabase rpc ${name}:`, error); return { ok: false, error }; }
+  return { ok: true };
+}
+export const rpcAcceptRequest = (requestId, mechanicId) =>
+  rpc("rpc_accept_request", { p_request_id: requestId, p_mechanic_id: mechanicId });
+export const rpcUpdateRequestStage = (requestId, mechanicId, stage) =>
+  rpc("rpc_update_request_stage", { p_request_id: requestId, p_mechanic_id: mechanicId, p_stage: stage });
+export const rpcUpdateMechPos = (requestId, mechanicId, lat, lng) =>
+  rpc("rpc_update_mech_pos", { p_request_id: requestId, p_mechanic_id: mechanicId, p_lat: lat, p_lng: lng });
+export const rpcCompleteRequest = (requestId, mechanicId) =>
+  rpc("rpc_complete_request", { p_request_id: requestId, p_mechanic_id: mechanicId });
+export const rpcCancelRequest = (requestId) =>
+  rpc("rpc_cancel_request", { p_request_id: requestId });
+export const rpcSubmitMechanicRating = (mechanicId, rating) =>
+  rpc("rpc_submit_mechanic_rating", { p_mechanic_id: mechanicId, p_rating: rating });
+export const rpcInsertJob = (job) =>
+  rpc("rpc_insert_job", { p_job: job });
+export const rpcReportJob = (jobId, note, by) =>
+  rpc("rpc_report_job", { p_job_id: jobId, p_note: note, p_by: by });

@@ -2,11 +2,11 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import {
   G, G_DARK, G_LIGHT, ORANGE, RED, INK,
   AREAS, PROBLEMS, ID_TYPES, pGet, kmBetween, nearestArea,
-  priceText, estPrice, isValidPhone, isValidEmail, bearingBetween,
+  priceText, estPrice, isValidPhone, isValidEmail, bearingBetween, formatDate,
   loadState, saveState, clearState, shrinkImage, ImageQualityError,
 } from "./data.js";
 import { supabase, hasSupabase } from "./supabase.js";
-import { dbLoad, dbUpsert, dbDelete, dbSubscribe, dbLoadMechanicIds, dbLoadAllMechanicIds, dbUpsertMechanicId, dbLoadMechanicByOwner, dbUpsertDriver, dbLoadDriverByOwner, dbLoadAllDrivers, dbDeleteDriver } from "./store.js";
+import { dbLoad, dbUpsert, dbDelete, dbSubscribe, dbLoadMechanicIds, dbLoadAllMechanicIds, dbUpsertMechanicId, dbLoadMechanicByOwner, dbUpsertDriver, dbLoadDriverByOwner, dbLoadAllDrivers, dbDeleteDriver, rpcAcceptRequest, rpcUpdateRequestStage, rpcUpdateMechPos, rpcCompleteRequest, rpcCancelRequest, rpcSubmitMechanicRating, rpcInsertJob, rpcReportJob } from "./store.js";
 import { Pin, Logo, Btn, Field, AreaSelect, Select, VerifiedBadge, StarPick, Card, Shell, IdSection, ThemeToggle, TermsCheckbox, CompassWidget } from "./components.jsx";
 import MapView from "./MapView.jsx";
 
@@ -78,6 +78,7 @@ export default function App() {
   const [resetDone, setResetDone] = useState(false);
   const [adminMechIds, setAdminMechIds] = useState({}); // { [mechId]: {idType, idNumber, idPhoto, licenseDoc} }
   const [adminDrivers, setAdminDrivers] = useState([]);
+  const [adminMechIdsLoaded, setAdminMechIdsLoaded] = useState(false);
   const [declinedIds, setDeclinedIds] = useState(() => new Set());
   const [pendingRating, setPendingRating] = useState(null);
   const [reviewText, setReviewText] = useState("");
@@ -188,6 +189,7 @@ export default function App() {
       const map = {};
       for (const r of rows) map[r.id] = r;
       setAdminMechIds(map);
+      setAdminMechIdsLoaded(true);
     });
     dbLoadAllDrivers().then(setAdminDrivers);
   }, [adminSession]);
@@ -387,7 +389,7 @@ export default function App() {
     const mine = requests.find((r) => (r.phone === user?.phone || r.email === user?.email) && r.problem === active?.problem);
     if (mine) {
       setRequests(requests.filter((x) => x.id !== mine.id));
-      dbDelete("requests", mine.id);
+      rpcCancelRequest(mine.id);
     }
     setActive(null); setPaid(null); setRated(false);
     setView("driverProblem");
@@ -425,6 +427,27 @@ export default function App() {
   /* Mechanic side: while a job is accepted or en route, periodically push
      real GPS position onto that request so the driver's map moves for
      real (throttled to avoid hammering the database). */
+  /* Prevents duplicate submissions when a slow connection makes someone
+     tap a button twice before the screen changes (e.g. two identical
+     requests). Wrap any critical one-shot action in guardedClick(). */
+  const clickGuardRef = useRef(false);
+  const guardedClick = (fn) => (...args) => {
+    if (clickGuardRef.current) return;
+    clickGuardRef.current = true;
+    fn(...args);
+    setTimeout(() => { clickGuardRef.current = false; }, 1500);
+  };
+
+  /* Stops duplicate requests: if this driver still has another open
+     request (e.g. from going back and tapping Request again), clear
+     it out before creating the new one. */
+  const clearMyOtherOpenRequests = (exceptId) => {
+    const mine = requests.filter((r) => (r.phone === user.phone || r.email === user.email) && r.status === "open" && r.id !== exceptId);
+    if (mine.length === 0) return;
+    setRequests((prev) => prev.filter((r) => !mine.some((m2) => m2.id === r.id)));
+    mine.forEach((r) => rpcCancelRequest(r.id));
+  };
+
   const requestsRef = useRef(requests);
   useEffect(() => { requestsRef.current = requests; }, [requests]);
   const trackingReq = user?.role === "mechanic"
@@ -444,7 +467,7 @@ export default function App() {
         if (!current) return;
         const merged = { ...current, mechPos: pos };
         setRequests((prev) => prev.map((r) => (r.id === trackingReqId ? merged : r)));
-        dbUpsert("requests", merged);
+        rpcUpdateMechPos(trackingReqId, user.id, pos.lat, pos.lng);
       },
       () => {},
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
@@ -690,11 +713,14 @@ export default function App() {
               const r2 = ownerId ? await dbUpsertMechanicId(id, ownerId, privateIds) : { ok: true };
               setMechBusy(false);
               if (!r1.ok || !r2.ok) {
+                const isDupPhone = r1.error?.message?.includes("mechanics_unique_phone");
                 setFormErrors({
-                  mechPassword: t(
-                    "Your account was created, but saving your listing failed. This usually means email confirmation is turned on in Supabase — check your inbox for a confirmation link, or ask the site owner to disable 'Confirm email' in Supabase Auth settings for the pilot. (" + (r1.error?.message || r2.error?.message || "") + ")",
-                    "መለያዎ ተፈጥሯል፣ ነገር ግን ማስቀመጥ አልተሳካም። እባክዎ ኢሜይልዎን ያረጋግጡ።"
-                  ),
+                  mechPassword: isDupPhone
+                    ? t("A mechanic is already registered with this phone number.", "ይህ ስልክ ቁጥር ቀድሞ በሌላ መካኒክ ተመዝግቧል።")
+                    : t(
+                        "Your account was created, but saving your listing failed. This usually means email confirmation is turned on in Supabase — check your inbox for a confirmation link, or ask the site owner to disable 'Confirm email' in Supabase Auth settings for the pilot. (" + (r1.error?.message || r2.error?.message || "") + ")",
+                        "መለያዎ ተፈጥሯል፣ ነገር ግን ማስቀመጥ አልተሳካም። እባክዎ ኢሜይልዎን ያረጋግጡ።"
+                      ),
                 });
                 return;
               }
@@ -718,16 +744,23 @@ export default function App() {
         </h2>
         <p className="text-sm text-gray-500 mb-4">{t("Pick the closest match, or hit SOS in an emergency.", "የሚቀርበውን ይምረጡ ወይም ለአደጋ SOS ይጫኑ።")}</p>
 
-        <button onClick={() => {
+        <button onClick={guardedClick(async () => {
           setProblem("idk");
           const reqId = Date.now();
+          const req = { id: reqId, driver: user.name, phone: user.phone, email: user.email, problem: "idk", area: driverArea, pos: driverPos, note: "🚨 SOS", time: t("just now", "አሁን"), status: "open", sos: true };
+          clearMyOtherOpenRequests(reqId);
+          const res = await dbUpsert("requests", req, user.ownerId);
+          if (!res.ok) {
+            alert(res.error?.message?.includes("wait a moment")
+              ? t("Please wait a moment before requesting again.", "እባክዎ ትንሽ ይጠብቁ እና እንደገና ይሞክሩ።")
+              : t("Couldn't send your request — check your connection and try again.", "ጥያቄውን መላክ አልተቻለም — ግንኙነትዎን ያረጋግጡ።"));
+            return;
+          }
           setActive({ id: reqId, requestId: reqId, sos: true, mech: null, status: "broadcast", mechPos: null, problem: "idk", price: null });
           setPaid(null); setRated(false);
-          const req = { id: reqId, driver: user.name, phone: user.phone, email: user.email, problem: "idk", area: driverArea, pos: driverPos, note: "🚨 SOS", time: t("just now", "አሁን"), status: "open", sos: true };
           setRequests([req, ...requests]);
-          dbUpsert("requests", req);
           setView("driverTrack");
-        }}
+        })}
           className="w-full mb-4 rounded-2xl p-4 text-white font-extrabold text-lg flex items-center justify-center gap-2 animate-pulse"
           style={{ background: RED }}>
           🚨 {t("SOS — alert ALL nearby mechanics", "SOS — ሁሉንም መካኒኮች አስጠንቅቅ")}
@@ -814,7 +847,7 @@ export default function App() {
                 <Btn full variant="red" disabled={!reportText.trim()} onClick={() => {
                   const updated = { ...reportingJob, disputed: true, disputeNote: reportText.trim(), disputeBy: user.role };
                   setHistory(history.map((h) => (h.id === updated.id ? updated : h)));
-                  dbUpsert("jobs", updated);
+                  rpcReportJob(reportingJob.id, reportText.trim(), user.role);
                   setReportingJob(null); setReportText("");
                 }}>{t("Submit report", "ሪፖርት አስገባ")}</Btn>
               </div>
@@ -880,16 +913,23 @@ export default function App() {
                   {m.neg?.[problem] && <div className="text-[11px]" style={{ color: ORANGE }}>{t("negotiable", "ሊደራደር")}</div>}
                   {problem === "idk" && <div className="text-[11px] text-gray-400">{t("diagnosis fee", "የምርመራ ክፍያ")}</div>}
                 </div>
-                <Btn onClick={() => {
+                <Btn onClick={guardedClick(async () => {
                   const reqId = Date.now();
+                  const req = { id: reqId, driver: user.name, phone: user.phone, email: user.email, problem, area: driverArea, pos: driverPos, mechId: m.id, note: note || "—", time: t("just now", "አሁን"), status: "open", sos: false, photoUrl: photo };
+                  clearMyOtherOpenRequests(reqId);
+                  const res = await dbUpsert("requests", req, user.ownerId);
+                  if (!res.ok) {
+                    alert(res.error?.message?.includes("wait a moment")
+                      ? t("Please wait a moment before requesting again.", "እባክዎ ትንሽ ይጠብቁ እና እንደገና ይሞክሩ።")
+                      : t("Couldn't send your request — check your connection and try again.", "ጥያቄውን መላክ አልተቻለም — ግንኙነትዎን ያረጋግጡ።"));
+                    return;
+                  }
                   setActive({ id: reqId, requestId: reqId, sos: false, mech: m, status: "requested", mechPos: null, problem, price: estPrice(m, problem, m.dist), note });
                   setPaid(null); setRated(false);
-                  const req = { id: reqId, driver: user.name, phone: user.phone, email: user.email, problem, area: driverArea, pos: driverPos, mechId: m.id, note: note || "—", time: t("just now", "አሁን"), status: "open", sos: false, photoUrl: photo };
                   setRequests([req, ...requests]);
-                  dbUpsert("requests", req);
                   setLockedMech(null);
                   setView("driverTrack");
-                }}>{t("Request", "ጠይቅ")}</Btn>
+                })}>{t("Request", "ጠይቅ")}</Btn>
               </div>
             </div>
           ))}
@@ -1001,21 +1041,17 @@ export default function App() {
                       <textarea value={reviewText} onChange={(e) => setReviewText(e.target.value)} rows={2}
                         placeholder={t("Optional: share more (e.g. arrived on time, fair price)", "አማራጭ፦ የበለጠ ያካፍሉ")}
                         className="w-full rounded-xl border-2 px-3 py-2 text-sm" style={{ borderColor: "var(--border-soft)" }} />
-                      <Btn full onClick={() => {
+                      <Btn full onClick={guardedClick(async () => {
                         setRated(true);
-                        let updatedMech = null;
-                        const nextMechs = mechanics.map((x) => {
-                          if (x.id !== m.id) return x;
-                          updatedMech = { ...x, rating: Math.round(((x.rating * x.jobs + pendingRating) / (x.jobs + 1)) * 10) / 10, jobs: x.jobs + 1 };
-                          return updatedMech;
-                        });
-                        setMechanics(nextMechs);
-                        if (updatedMech) dbUpsert("mechanics", updatedMech);
-                        const job = { id: Date.now(), driverPhone: user.phone, driverName: user.name, mechId: m.id, mechName: m.name, problem: active.problem, price: active.price ?? "—", rating: pendingRating, review: reviewText.trim() || null, pay: paid, date: new Date().toLocaleDateString() };
+                        const nextRating = Math.round(((m.rating * m.jobs + pendingRating) / (m.jobs + 1)) * 10) / 10;
+                        setMechanics(mechanics.map((x) => (x.id === m.id ? { ...x, rating: nextRating, jobs: x.jobs + 1 } : x)));
+                        const r1 = await rpcSubmitMechanicRating(m.id, pendingRating);
+                        const job = { id: Date.now(), driverPhone: user.phone, driverName: user.name, mechId: m.id, mechName: m.name, problem: active.problem, price: active.price ?? "—", rating: pendingRating, review: reviewText.trim() || null, pay: paid, date: formatDate() };
                         setHistory([job, ...history]);
-                        dbUpsert("jobs", job);
+                        const r2 = await rpcInsertJob(job);
+                        if (!r1.ok || !r2.ok) alert(t("Your review may not have saved — please check your connection.", "ግምገማዎ ላይቀመጥ ይችላል — ግንኙነትዎን ያረጋግጡ።"));
                         setPendingRating(null); setReviewText("");
-                      }}>{t("Submit review", "ግምገማ አስገባ")}</Btn>
+                      })}>{t("Submit review", "ግምገማ አስገባ")}</Btn>
                     </div>
                   )}
                 </div>
@@ -1120,11 +1156,15 @@ export default function App() {
                       <button className="text-xs text-gray-400 underline shrink-0" onClick={() => setDeclinedIds((prev) => new Set(prev).add(r.id))}>
                         {t("Decline", "አትቀበል")}
                       </button>
-                      <Btn variant={r.sos ? "red" : "orange"} onClick={() => {
+                      <Btn variant={r.sos ? "red" : "orange"} onClick={guardedClick(async () => {
                         const updated = { ...r, status: "accepted", by: user.id, stage: "accepted" };
                         setRequests(requests.map((x) => x.id === r.id ? updated : x));
-                        dbUpsert("requests", updated);
-                      }}>
+                        const res = await rpcAcceptRequest(r.id, user.id);
+                        if (!res.ok) {
+                          setRequests(requests); // revert optimistic update
+                          alert(t("Couldn't accept — it may have just been taken by someone else.", "መቀበል አልተቻለም — ምናልባት በሌላ ሰው ተይዟል።"));
+                        }
+                      })}>
                         {r.sos ? t("Respond to SOS", "ለSOS ምላሽ") : t("Accept job", "ስራ ተቀበል")}
                       </Btn>
                     </div>
@@ -1136,21 +1176,23 @@ export default function App() {
                         {r.email && <a href={`mailto:${r.email}`} className="font-semibold block text-xs" style={{ color: ORANGE }}>✉️ {r.email}</a>}
                       </div>
                       <div className="flex gap-1 justify-end">
-                        {r.stage === "accepted" && <Btn sm onClick={() => {
+                        {r.stage === "accepted" && <Btn sm onClick={async () => {
                           const updated = { ...r, stage: "otw" };
                           setRequests(requests.map((x) => x.id === r.id ? updated : x));
-                          dbUpsert("requests", updated);
+                          const res = await rpcUpdateRequestStage(r.id, user.id, "otw");
+                          if (!res.ok) { setRequests(requests); alert(t("Couldn't update — check your connection and try again.", "ማዘመን አልተቻለም — ግንኙነትዎን ያረጋግጡ።")); }
                         }}>🚗 {t("On my way", "በመንገድ ላይ")}</Btn>}
-                        {r.stage === "otw" && <Btn sm onClick={() => {
+                        {r.stage === "otw" && <Btn sm onClick={async () => {
                           const updated = { ...r, stage: "arrived" };
                           setRequests(requests.map((x) => x.id === r.id ? updated : x));
-                          dbUpsert("requests", updated);
+                          const res = await rpcUpdateRequestStage(r.id, user.id, "arrived");
+                          if (!res.ok) { setRequests(requests); alert(t("Couldn't update — check your connection and try again.", "ማዘመን አልተቻለም — ግንኙነትዎን ያረጋግጡ።")); }
                         }}>📍 {t("Arrived", "ደርሻለሁ")}</Btn>}
-                        {r.stage === "arrived" && <Btn sm variant="orange" onClick={() => {
+                        {r.stage === "arrived" && <Btn sm variant="orange" onClick={guardedClick(() => {
                           setRequests(requests.filter((x) => x.id !== r.id));
-                          dbDelete("requests", r.id);
+                          rpcCompleteRequest(r.id, user.id);
                           setRateDriver(r);
-                        }}>✅ {t("Complete", "ጨርስ")}</Btn>}
+                        })}>✅ {t("Complete", "ጨርስ")}</Btn>}
                       </div>
                     </div>
                   ) : (
@@ -1178,13 +1220,14 @@ export default function App() {
                   <textarea value={mechReviewText} onChange={(e) => setMechReviewText(e.target.value)} rows={2}
                     placeholder={t("Optional: share more (e.g. respectful, on time)", "አማራጭ፦ የበለጠ ያካፍሉ")}
                     className="w-full rounded-xl border-2 px-3 py-2 text-sm" style={{ borderColor: "var(--border-soft)" }} />
-                  <Btn full onClick={() => {
-                    const job = { id: Date.now(), driverPhone: rateDriver.phone, driverName: rateDriver.driver, mechId: user.id, mechName: user.name, problem: rateDriver.problem, price: "—", rating: mechPendingRating, review: mechReviewText.trim() || null, pay: "—", date: new Date().toLocaleDateString() };
+                  <Btn full onClick={guardedClick(async () => {
+                    const job = { id: Date.now(), driverPhone: rateDriver.phone, driverName: rateDriver.driver, mechId: user.id, mechName: user.name, problem: rateDriver.problem, price: "—", rating: mechPendingRating, review: mechReviewText.trim() || null, pay: "—", date: formatDate() };
                     setHistory([job, ...history]);
-                    dbUpsert("jobs", job);
+                    const res = await rpcInsertJob(job);
+                    if (!res.ok) alert(t("Your review may not have saved — please check your connection.", "ግምገማዎ ላይቀመጥ ይችላል — ግንኙነትዎን ያረጋግጡ።"));
                     setRateDriver(null);
                     setMechPendingRating(null); setMechReviewText("");
-                  }}>{t("Submit review", "ግምገማ አስገባ")}</Btn>
+                  })}>{t("Submit review", "ግምገማ አስገባ")}</Btn>
                 </div>
               )}
             </div>
@@ -1204,7 +1247,7 @@ export default function App() {
                 <Btn full variant="red" disabled={!reportText.trim()} onClick={() => {
                   const updated = { ...reportingJob, disputed: true, disputeNote: reportText.trim(), disputeBy: user.role };
                   setHistory(history.map((h) => (h.id === updated.id ? updated : h)));
-                  dbUpsert("jobs", updated);
+                  rpcReportJob(reportingJob.id, reportText.trim(), user.role);
                   setReportingJob(null); setReportText("");
                 }}>{t("Submit report", "ሪፖርት አስገባ")}</Btn>
               </div>
@@ -1582,8 +1625,12 @@ export default function App() {
                         {!ids.licenseDoc && <span className="text-xs text-gray-400 self-center">No trade license uploaded yet</span>}
                       </div>
                     </>
-                  ) : (
+                  ) : !adminMechIdsLoaded ? (
                     <div className="text-xs text-gray-400 mb-3">Loading ID details…</div>
+                  ) : (
+                    <div className="text-xs mb-3" style={{ color: RED }}>
+                      ⚠ No ID data on file — this mechanic likely registered before the ID-verification update. Ask them to log out and register again to submit their ID.
+                    </div>
                   )}
                   <Btn sm onClick={() => setMechVerified(m, true)}>✓ Approve — mark Verified</Btn>
                   <Btn sm variant="red" onClick={() => deleteMechanic(m)}>Delete</Btn>

@@ -75,6 +75,14 @@ export function compassDir(deg) {
   return dirs[Math.round(deg / 45) % 8];
 }
 
+/* Fixed date format, independent of the device's locale settings —
+   toLocaleDateString() was showing "23/07/2026" on some phones and
+   "7/23/2026" on others for the exact same date. */
+export function formatDate(d = new Date()) {
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
+}
+
 /* Form validation */
 export function isValidPhone(phone) {
   const cleaned = phone.replace(/[\s-]/g, "");
