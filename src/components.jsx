@@ -1,6 +1,7 @@
 /* Shared UI — all components live at MODULE scope so React never
    remounts them mid-typing (this was the cause of the input bug). */
 import { useState } from "react";
+import { Car, Wrench, IdCard, Check, Star, Sun, Moon } from "lucide-react";
 import { G, G_DARK, ORANGE, RED, INK, AREA_NAMES, bearingBetween, compassDir, kmBetween } from "./data.js";
 
 export function Pin({ size = 56 }) {
@@ -47,7 +48,7 @@ export function Field({ label, error, ...props }) {
       <input {...props} className="mt-1 w-full rounded-xl border-2 px-4 py-2.5 text-sm outline-none focus:shadow-md"
         style={{ borderColor: error ? RED : "var(--border-soft)", color: INK }} />
       {error && (
-        <span className="block mt-1 text-[11px] font-semibold" style={{ color: RED }}>⚠ {error}</span>
+        <span className="block mt-1 text-[11px] font-semibold" style={{ color: RED }}>{error}</span>
       )}
     </label>
   );
@@ -77,7 +78,7 @@ export function AreaSelect({ label, value, onChange }) {
 export function VerifiedBadge({ t }) {
   return (
     <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white ml-1.5" style={{ background: G }}>
-      ✓ {t("Verified", "የተረጋገጠ")}
+      <Check size={11} className="inline -mt-0.5" /> {t("Verified", "የተረጋገጠ")}
     </span>
   );
 }
@@ -87,7 +88,7 @@ export function StarPick({ onChange }) {
     <div className="text-3xl select-none">
       {[1, 2, 3, 4, 5].map((n) => (
         <button key={n} onClick={() => onChange(n)} className="px-0.5 transition-transform hover:scale-125">
-          <span style={{ color: "#F5A623" }}>★</span>
+          <Star size={26} style={{ color: "#F5A623" }} className="fill-current" />
         </button>
       ))}
     </div>
@@ -140,7 +141,7 @@ export function ThemeToggle() {
   return (
     <button onClick={toggle} aria-label="Toggle dark mode"
       className="text-xs font-bold px-2.5 py-1 rounded-full border-2" style={{ borderColor: G, color: G }}>
-      {dark ? "☀️" : "🌙"}
+      {dark ? <Sun size={14} /> : <Moon size={14} />}
     </button>
   );
 }
@@ -156,7 +157,7 @@ export function Shell({ children, user, lang, onLang, onLogo, onLogout, t }) {
             {lang === "en" ? "አማ" : "EN"}
           </button>
           {user && (<>
-            <span className="text-gray-600 hidden sm:inline">{user.role === "mechanic" ? "🔧" : "🚗"} {user.name}</span>
+            <span className="text-gray-600 hidden sm:inline">{user.role === "mechanic" ? <Wrench size={13} className="inline" /> : <Car size={13} className="inline" />} {user.name}</span>
             <button onClick={onLogout} className="font-semibold" style={{ color: ORANGE }}>{t("Log out", "ውጣ")}</button>
           </>)}
         </div>
@@ -180,7 +181,7 @@ export function TermsCheckbox({ t, checked, onChange, error }) {
           {t(", including how my ID and contact info are used.", "፣ መታወቂያዬ እና የመገኛ መረጃዬ እንዴት ጥቅም ላይ እንደሚውል ጨምሮ።")}
         </span>
       </label>
-      {error && <div className="mt-1 text-[11px] font-semibold" style={{ color: RED }}>⚠ {error}</div>}
+      {error && <div className="mt-1 text-[11px] font-semibold" style={{ color: RED }}>{error}</div>}
       {open && (
         <div className="fixed inset-0 z-[2000] flex items-center justify-center p-4" style={{ background: "rgba(0,0,0,0.5)" }} onClick={() => setOpen(false)}>
           <div className="max-w-md w-full max-h-[80vh] overflow-y-auto rounded-2xl p-5" style={{ background: "var(--card-bg)" }} onClick={(e) => e.stopPropagation()}>
@@ -205,7 +206,7 @@ export function TermsCheckbox({ t, checked, onChange, error }) {
 export function IdSection({ t, idTypes, idType, setIdType, idNumber, setIdNumber, onIdPhoto, idPhoto, lang, error, photoError }) {
   return (
     <div className="rounded-xl p-3 mb-4 text-xs" style={{ background: "var(--panel)" }}>
-      <div className="font-bold mb-2" style={{ color: G_DARK }}>🪪 {t("Identification (required)", "መታወቂያ (ግዴታ)")}</div>
+      <div className="font-bold mb-2" style={{ color: G_DARK }}><IdCard size={15} className="inline -mt-0.5 mr-1" /> {t("Identification (required)", "መታወቂያ (ግዴታ)")}</div>
       <div className="grid grid-cols-2 gap-2 mb-2">
         <select value={idType} onChange={(e) => setIdType(e.target.value)}
           className="rounded-lg border-2 px-2 py-2 bg-white" style={{ borderColor: "var(--border-soft)" }}>
@@ -214,10 +215,10 @@ export function IdSection({ t, idTypes, idType, setIdType, idNumber, setIdNumber
         <input placeholder={t("ID number", "የመታወቂያ ቁጥር")} value={idNumber} onChange={(e) => setIdNumber(e.target.value)}
           className="rounded-lg border-2 px-2 py-2" style={{ borderColor: error ? RED : "var(--border-soft)" }} />
       </div>
-      {error && <div className="font-semibold mb-1" style={{ color: RED }}>⚠ {error}</div>}
+      {error && <div className="font-semibold mb-1" style={{ color: RED }}>{error}</div>}
       <div className="text-gray-500 mb-1">{t("Photo of your ID (front side)", "የመታወቂያዎ ፎቶ (የፊት ገጽ)")}</div>
       <input type="file" accept="image/*" capture="environment" onChange={onIdPhoto} />
-      {photoError && <div className="font-semibold mt-1" style={{ color: RED }}>⚠ {photoError}</div>}
+      {photoError && <div className="font-semibold mt-1" style={{ color: RED }}>{photoError}</div>}
       {idPhoto && <img src={idPhoto} alt="ID" className="mt-2 rounded-lg max-h-20" />}
       <p className="text-[10px] text-gray-400 mt-1.5">
         {t("Used only to verify your identity and keep the platform safe. Never shown publicly.", "ማንነትዎን ለማረጋገጥ ብቻ ይውላል። በይፋ አይታይም።")}

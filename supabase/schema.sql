@@ -39,9 +39,21 @@ drop policy if exists "pilot open access" on jobs;
 create policy "pilot open access" on jobs for all using (true) with check (true);
 
 -- Realtime: broadcast every change to all connected devices.
-alter publication supabase_realtime add table mechanics;
-alter publication supabase_realtime add table requests;
-alter publication supabase_realtime add table jobs;
+-- Safe to re-run: only adds a table to the publication if it isn't
+-- already in it (running the raw ALTER PUBLICATION twice throws
+-- error 42710).
+do $$
+begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and tablename = 'mechanics') then
+    alter publication supabase_realtime add table mechanics;
+  end if;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and tablename = 'requests') then
+    alter publication supabase_realtime add table requests;
+  end if;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and tablename = 'jobs') then
+    alter publication supabase_realtime add table jobs;
+  end if;
+end $$;
 
 -- ============================================================
 -- Admin verification control
@@ -89,11 +101,15 @@ for each row execute function protect_mechanic_verification();
 alter table mechanics add column if not exists owner_id uuid references auth.users(id);
 
 drop policy if exists "pilot open access" on mechanics;
+drop policy if exists "mechanics: public can read" on mechanics;
 create policy "mechanics: public can read" on mechanics for select using (true);
+drop policy if exists "mechanics: owner can insert" on mechanics;
 create policy "mechanics: owner can insert" on mechanics for insert with check (auth.uid() = owner_id);
+drop policy if exists "mechanics: owner or admin can update" on mechanics;
 create policy "mechanics: owner or admin can update" on mechanics for update
   using (auth.uid() = owner_id or exists (select 1 from admins where user_id = auth.uid()))
   with check (auth.uid() = owner_id or exists (select 1 from admins where user_id = auth.uid()));
+drop policy if exists "mechanics: owner or admin can delete" on mechanics;
 create policy "mechanics: owner or admin can delete" on mechanics for delete
   using (auth.uid() = owner_id or exists (select 1 from admins where user_id = auth.uid()));
 
@@ -143,7 +159,9 @@ alter table requests add column if not exists owner_id uuid references auth.user
 alter table jobs     add column if not exists owner_id uuid references auth.users(id);
 
 drop policy if exists "pilot open access" on requests;
+drop policy if exists "requests: public can read" on requests;
 create policy "requests: public can read" on requests for select using (true);
+drop policy if exists "requests: owner can insert" on requests;
 create policy "requests: owner can insert" on requests for insert with check (auth.uid() = owner_id);
 
 -- Rate limiting: a driver can't create more than one request every 20
@@ -167,17 +185,22 @@ drop trigger if exists rate_limit_requests on requests;
 create trigger rate_limit_requests
 before insert on requests
 for each row execute function enforce_request_rate_limit();
+drop policy if exists "requests: owner or admin can update" on requests;
 create policy "requests: owner or admin can update" on requests for update
   using (auth.uid() = owner_id or exists (select 1 from admins where user_id = auth.uid()))
   with check (auth.uid() = owner_id or exists (select 1 from admins where user_id = auth.uid()));
+drop policy if exists "requests: owner or admin can delete" on requests;
 create policy "requests: owner or admin can delete" on requests for delete
   using (auth.uid() = owner_id or exists (select 1 from admins where user_id = auth.uid()));
 
 drop policy if exists "pilot open access" on jobs;
+drop policy if exists "jobs: public can read" on jobs;
 create policy "jobs: public can read" on jobs for select using (true);
+drop policy if exists "jobs: owner or admin can update" on jobs;
 create policy "jobs: owner or admin can update" on jobs for update
   using (auth.uid() = owner_id or exists (select 1 from admins where user_id = auth.uid()))
   with check (auth.uid() = owner_id or exists (select 1 from admins where user_id = auth.uid()));
+drop policy if exists "jobs: owner or admin can delete" on jobs;
 create policy "jobs: owner or admin can delete" on jobs for delete
   using (auth.uid() = owner_id or exists (select 1 from admins where user_id = auth.uid()));
 -- (jobs has no direct insert policy — rows are only created through
