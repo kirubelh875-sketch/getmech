@@ -9,16 +9,7 @@
     <meta name="description" content="GetMech — a mechanic, on the way. Car trouble? We connect you with a mechanic in Addis Ababa." />
     <meta name="theme-color" content="#1B7A5E" />
     <title>GetMech — a mechanic, on the way</title>
-    <script>
-      (function () {
-        try {
-          var t = localStorage.getItem("getmech:theme");
-          if (t === "dark" || (!t && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
-            document.documentElement.setAttribute("data-theme", "dark");
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/theme.js"></script>
   </head>
   <body>
     <div id="root"></div>
