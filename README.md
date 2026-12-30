@@ -1,112 +1,107 @@
-# GetMech — a mechanic, on the way 🔧📍
+# GetMech
 
-Two-sided marketplace connecting drivers with nearby mechanics in Addis Ababa.
+A web app that connects drivers in Addis Ababa with nearby mechanics. Drivers pick a problem, compare mechanics by distance and price, and follow the one they choose on a live map.
+
+**Live app:** https://getmech.vercel.app
+
+![GetMech](docs/screenshots/cover.png)
+
+## Features
+
+**Drivers**
+- Pick a car problem, or send an SOS to all nearby mechanics
+- Compare mechanics by distance, price, rating and verified status
+- Follow the mechanic on a live map with a road route and arrival estimate
+- Rate the job, save favorite mechanics and report a problem
+
+**Mechanics**
+- Set a base area, services and prices, and mark prices as negotiable
+- Accept or decline requests, and update the job from accepted to arrived
+- Go online or offline
+- Upload a trade license to request the Verified badge
+
+**Admin**
+- Review mechanic IDs and licenses
+- Verify, suspend or remove accounts
+- Review disputes and platform activity
+
+**Everywhere**
+- English and Amharic
+- Light and dark mode
+- Installable on a phone as a PWA
+
+![Driver flow](docs/screenshots/driver-flow.png)
+![Mechanic side](docs/screenshots/mechanic-side.png)
+![Amharic and dark mode](docs/screenshots/amharic-dark-mode.png)
+
+*Screenshots use sample data.*
+
+## Tech stack
+
+| Part | Tools |
+| --- | --- |
+| Front end | React 18, Vite, Tailwind CSS 4 |
+| Maps | Leaflet, React Leaflet, OpenStreetMap, OSRM routing |
+| Backend | Supabase: Postgres, Auth, Realtime |
+| Hosting | Vercel |
+
+## Technical notes
+
+- **Smooth tracking.** Map markers glide between GPS updates instead of jumping. If road routing fails, the map falls back to a straight line.
+- **Row Level Security.** Users can only edit their own rows. ID numbers and ID photos are kept in private tables that only the owner and admins can read.
+- **Checked database functions.** Accepting a request, updating its status and saving a finished job go through Postgres functions that check who is calling.
+- **Demo mode.** Without Supabase keys, the app runs on local storage, so you can try it with no setup.
 
 ## Run locally
+
+You need a recent version of Node.js.
+
 ```bash
+git clone https://github.com/kirubelh875-sketch/getmech.git
+cd getmech
 npm install
-npm run dev      # → http://localhost:5173
+npm run dev
 ```
 
-Works immediately with **no setup** — it runs in local demo mode (data stored
-in your browser only) until you connect the shared database below.
+Open http://localhost:5173. The app starts in demo mode, with data saved in your browser only.
 
----
+### Connect Supabase
 
-## Connect the shared database (Supabase) — do this before a real pilot
+1. Create a project at [supabase.com](https://supabase.com).
+2. Run `supabase/schema.sql` in the SQL Editor.
+3. Copy `.env.example` to `.env` and add your project URL and publishable (anon) key. Never use the `service_role` key here.
+4. Restart `npm run dev`.
 
-Right now, without this step, two different phones can't see each other's
-data — a driver's request only appears on their own device. Supabase is a
-free, managed backend: no server to run or maintain, just a website account.
+To add an admin, create a user under Authentication, then run:
 
-**1. Create the project (2 minutes)**
-1. Go to https://supabase.com → sign up (free) → "New project"
-2. Pick any name (e.g. "getmech") and a database password (save it somewhere)
-3. Choose a region close to Ethiopia (e.g. Europe) → Create
+```sql
+insert into admins (user_id) values ('the-user-uuid');
+```
 
-**2. Create the tables**
-1. In your new project, open the **SQL Editor** (left sidebar)
-2. Open `supabase/schema.sql` from this project, copy all of it, paste into the SQL editor
-3. Click **Run**. This creates the `mechanics`, `requests`, and `jobs` tables
-   and turns on realtime sync (so a new request appears on a mechanic's
-   phone instantly, without refreshing).
+### Build
 
-**3. Get your keys**
-1. In Supabase: **Project Settings → API**
-2. Copy the **Project URL** and the **anon public** key (NOT the `service_role` one)
+```bash
+npm run build
+```
 
-**4. Connect the app**
-1. In this project's root folder, copy `.env.example` to a new file named `.env`
-2. Paste your two values in:
-   ```
-   VITE_SUPABASE_URL=https://your-project-ref.supabase.co
-   VITE_SUPABASE_ANON_KEY=eyJ...your-long-key...
-   ```
-3. Restart `npm run dev` (or rebuild for deployment — see below)
+Vite reads the Supabase values at build time, so set them as environment variables on your host.
 
-That's it — mechanics, requests, prices, and completed jobs now sync live
-across every device. No `.env` file → the app quietly falls back to local
-demo mode, so nothing breaks if you skip this step for now.
+## Project structure
 
-⚠️ **Security note for a public launch:** the SQL schema opens the tables so
-the app works immediately for a pilot. Before advertising the site widely,
-add Supabase Auth (email/OTP login) and tighten the policies in
-`supabase/schema.sql` so people can only edit their own rows — ask me and
-I'll wire that up too.
-
----
-
-## Deploy to the web (free, ~2 minutes)
-
-**Option A — Netlify Drop (easiest):**
-1. `npm run build` (creates a `dist/` folder — remember to set your `.env`
-   values first, or as Netlify environment variables, see below)
-2. Go to https://app.netlify.com/drop → drag the `dist` folder in
-3. You get a live URL instantly
-
-**Option B — Vercel (best for ongoing updates):**
-1. Push this folder to a GitHub repo
-2. Go to https://vercel.com → New Project → import the repo
-3. In "Environment Variables", add `VITE_SUPABASE_URL` and
-   `VITE_SUPABASE_ANON_KEY` with your values
-4. Deploy → live at getmech.vercel.app, auto-redeploys on every `git push`
-
-**Important:** the Supabase keys must be set as environment variables at
-**build time** (Vite bakes them into the app when you run `npm run build`).
-If you build locally with a `.env` file, they're already included in `dist/`
-— just don't publish your `.env` file itself (it's already git-ignored).
-
----
-
-## What's in this version
-- **Typing bug fixed** — inputs no longer lose focus after each letter
-- **Real interactive map** — Leaflet + OpenStreetMap: real Addis Ababa
-  streets, real GPS, tap-to-set location, live tracking. No API key needed.
-- **ID in registration** — ID type (National/Fayda, Kebele, Driver's
-  License, Passport), ID number, and ID photo for both drivers and mechanics
-- **Email option** — phone and email are both supported; provide at least
-  one, for people without an Ethio Telecom SIM
-- **No fake data** — the platform starts empty; mechanics and requests only
-  appear once real people register
-- **Shared database (Supabase)** — once connected, every device sees the
-  same live mechanics, requests, and job history, with realtime updates
-- **Offline-safe fallback** — with no `.env`, the app still works as a local
-  demo (localStorage), so nothing breaks if the database is unreachable
-- Production build verified (`npm run build`)
-
-## Structure
 ```
 src/
-├── main.jsx        # bootstrap
-├── index.css       # Tailwind
-├── data.js         # constants, real Addis coordinates, persistence, image compression
-├── supabase.js     # Supabase client (safe no-op without env keys)
-├── store.js        # shared-database read/write/realtime layer
-├── components.jsx  # shared UI (module-scoped — the focus fix)
-├── MapView.jsx     # Leaflet/OpenStreetMap map
-└── App.jsx         # all views + state
+  App.jsx            Screens and app state
+  components.jsx     Shared UI components
+  MapView.jsx        Map, markers and live route
+  store.js           Database reads, writes and realtime
+  supabase.js        Supabase client
+  data.js            Constants, validation and helpers
+  ErrorBoundary.jsx  Fallback screen for crashes
 supabase/
-└── schema.sql      # paste into Supabase SQL Editor to create tables
-.env.example         # copy to .env and fill in your Supabase keys
+  schema.sql         Tables, security policies and functions
 ```
 
+## Author
+
+Kirubel Hailu, Computer Science and Engineering student in Addis Ababa.
+[GitHub](https://github.com/kirubelh875-sketch) · [LinkedIn](https://www.linkedin.com/in/kirubel-hailu-2066203a1)

@@ -656,7 +656,7 @@ export default function App() {
 
           <div className="rounded-xl p-3 mb-4 text-xs" style={{ background: G_LIGHT }}>
             <div className="font-bold mb-1" style={{ color: G_DARK }}><Wrench size={15} className="inline -mt-0.5 mr-1" /> {t("Get the Verified badge", "የተረጋገጠ ባጅ ያግኙ")}</div>
-            <p className="text-gray-600 mb-2">{t("Upload a photo of your trade license. Verified mechanics get 3× more jobs.", "የንግድ ፍቃድዎን ፎቶ ይስቀሉ።")}</p>
+            <p className="text-gray-600 mb-2">{t("Upload a photo of your trade license. Verified mechanics are listed first.", "የንግድ ፍቃድዎን ፎቶ ይስቀሉ።")}</p>
             <input type="file" accept="image/*" capture="environment" onChange={async (e) => {
               const f = e.target.files[0];
               if (!f) return;
@@ -1101,7 +1101,7 @@ export default function App() {
         {!mine.verified && (
           <div className="mb-4 rounded-2xl p-3 text-xs flex items-center gap-2" style={{ background: "var(--tint-yellow)" }}><IdCard size={13} className="inline -mt-0.5 mr-1" /><span>{mine.licensePending
               ? t("Your license is under review — the Verified badge unlocks after approval.", "ፍቃድዎ በግምገማ ላይ ነው።")
-              : t("Upload your trade license to get the Verified badge (3× more jobs).", "የንግድ ፍቃድዎን ይስቀሉ።")}</span>
+              : t("Upload your trade license to get the Verified badge and be listed first.", "የንግድ ፍቃድዎን ይስቀሉ።")}</span>
           </div>
         )}
 
