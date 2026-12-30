@@ -48,8 +48,11 @@ A web app that connects drivers in Addis Ababa with nearby mechanics. Drivers pi
 ## Technical notes
 
 - **Smooth tracking.** Map markers glide between GPS updates instead of jumping. If road routing fails, the map falls back to a straight line.
-- **Row Level Security.** Users can only edit their own rows. ID numbers and ID photos are kept in private tables that only the owner and admins can read.
-- **Checked database functions.** Accepting a request, updating its status and saving a finished job go through Postgres functions that check who is calling.
+- **Private by default.** Visitors who are not signed in cannot read any table. A driver's name, phone and exact location are shared only with the mechanic who accepts the job.
+- **Row Level Security.** Users can only edit their own profile. ID numbers and ID photos are kept in private tables that only the owner and admins can read.
+- **Checked database functions.** Requests, job updates and reviews go through Postgres functions that check who is calling. A mechanic can be rated once per job, and only after arriving.
+- **Protected fields.** Mechanics cannot change their own rating, job count, verified badge or suspension.
+- **Security headers.** `vercel.json` sets a strict Content Security Policy with no inline scripts.
 - **Demo mode.** Without Supabase keys, the app runs on local storage, so you can try it with no setup.
 
 ## Run locally
@@ -71,6 +74,8 @@ Open http://localhost:5173. The app starts in demo mode, with data saved in your
 2. Run `supabase/schema.sql` in the SQL Editor.
 3. Copy `.env.example` to `.env` and add your project URL and publishable (anon) key. Never use the `service_role` key here.
 4. Restart `npm run dev`.
+
+`schema.sql` is safe to run again on an existing project. Run the latest version whenever you update the app, since the two must match.
 
 To add an admin, create a user under Authentication, then run:
 
@@ -99,6 +104,7 @@ src/
   ErrorBoundary.jsx  Fallback screen for crashes
 supabase/
   schema.sql         Tables, security policies and functions
+vercel.json          Security headers
 ```
 
 ## Author

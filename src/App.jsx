@@ -11,7 +11,13 @@ import {
   loadState, saveState, clearState, shrinkImage, ImageQualityError,
 } from "./data.js";
 import { supabase, hasSupabase } from "./supabase.js";
-import { dbLoad, dbUpsert, dbDelete, dbSubscribe, dbLoadMechanicIds, dbLoadAllMechanicIds, dbUpsertMechanicId, dbLoadMechanicByOwner, dbUpsertDriver, dbLoadDriverByOwner, dbLoadAllDrivers, dbDeleteDriver, rpcAcceptRequest, rpcUpdateRequestStage, rpcUpdateMechPos, rpcCompleteRequest, rpcCancelRequest, rpcSubmitMechanicRating, rpcInsertJob, rpcReportJob } from "./store.js";
+import {
+  dbLoad, dbSubscribe, dbIsAdmin, dbInsertMechanic, dbUpdateMechanic, dbDeleteMechanic,
+  dbLoadMechanicIds, dbLoadAllMechanicIds, dbInsertMechanicId, dbLoadMechanicByOwner,
+  dbInsertDriver, dbUpdateDriver, dbLoadDriverByOwner, dbLoadAllDrivers, dbDeleteDriver,
+  rpcCreateRequest, rpcAcceptRequest, rpcUpdateRequestStage, rpcUpdateMechPos,
+  rpcCompleteRequest, rpcCancelRequest, rpcSubmitReview, rpcReportJob,
+} from "./store.js";
 import { Pin, Logo, Btn, Field, AreaSelect, Select, VerifiedBadge, StarPick, Card, Shell, IdSection, ThemeToggle, TermsCheckbox, CompassWidget } from "./components.jsx";
 import MapView from "./MapView.jsx";
 
@@ -131,13 +137,27 @@ export default function App() {
 
   /* persist locally (offline cache / demo mode) */
   useEffect(() => {
-    saveState({ lang, user, mechanics, requests, history, driverPos });
+    if (!hasSupabase) {
+      saveState({ lang, user, mechanics, requests, history, driverPos });
+      return;
+    }
+    /* Shared phones are common, so with a real database the browser keeps
+       no ID details, contacts, requests or job history on disk. */
+    const { idType, idNumber, idPhoto, licenseDoc, ...safeUser } = user || {}; // eslint-disable-line no-unused-vars
+    saveState({ lang, user: user ? safeUser : null });
   }, [lang, user, mechanics, requests, history, driverPos]);
 
-  /* Supabase: load shared data on start + live-sync every change from
-     every device (new mechanics, new requests, status updates, ratings) */
+  /* Signed-in session, shared by drivers, mechanics and admins. */
+  const [session, setSession] = useState(null);
+  const [sessionReady, setSessionReady] = useState(!hasSupabase);
+  const uid = session?.user?.id ?? null;
+  /* Bumped after sign-up, when a new profile changes what we may see. */
+  const [loadKey, setLoadKey] = useState(0);
+
+  /* Supabase: load what this account may see, then live-sync changes.
+     Runs again whenever someone signs in or out. */
   useEffect(() => {
-    if (!hasSupabase) return;
+    if (!hasSupabase || !uid) return;
     let mounted = true;
     dbLoad().then((d) => {
       if (!mounted || !d) return;
@@ -157,14 +177,33 @@ export default function App() {
           return copy;
         });
       if (table === "mechanics") apply(setMechanics);
-      if (table === "requests") apply(setRequests);
       if (table === "jobs") apply(setHistory);
+      if (table === "requests") {
+        /* Keep contact details already merged in from request_private. */
+        if (type === "DELETE" || !row) apply(setRequests);
+        else setRequests((list) => list.some((x) => x.id === row.id)
+          ? list.map((x) => (x.id === row.id ? { ...x, ...row } : x))
+          : [row, ...list]);
+      }
+      if (table === "request_private" && type !== "DELETE" && row) {
+        setRequests((list) => list.map((x) => (x.id === row.id ? { ...x, ...row } : x)));
+      }
     });
     return () => { mounted = false; off(); };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [uid, loadKey]);
+
+  /* The saved profile is only valid while its session is. */
+  useEffect(() => {
+    if (!hasSupabase || !sessionReady || !user) return;
+    if (!uid || (user.ownerId && user.ownerId !== uid)) {
+      setUser(null); setActive(null); setMechanics([]); setRequests([]); setHistory([]);
+      setView("landing");
+    }
+  }, [sessionReady, uid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ═══ Admin (hidden, auth-gated) ═══ */
-  const [adminSession, setAdminSession] = useState(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const adminSession = isAdmin ? session : null;
   const [adminEmail, setAdminEmail] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [adminError, setAdminError] = useState("");
@@ -177,19 +216,28 @@ export default function App() {
     if (window.location.hash.includes("type=recovery")) setView("mechResetPassword");
     if (!hasSupabase) return;
     supabase.auth.getSession().then(({ data }) => {
-      if (data.session) {
-        setAdminSession(data.session);
-        if (window.location.hash === "#admin") setView("admin");
-      }
+      setSession(data.session);
+      setSessionReady(true);
     });
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      setAdminSession(session);
-    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => setSession(next));
     return () => sub.subscription.unsubscribe();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /* Being signed in is not enough: check the admins table. The database
+     enforces the same rule on every admin action. */
   useEffect(() => {
-    if (!adminSession) return;
+    if (!uid) { setIsAdmin(false); return; }
+    let mounted = true;
+    dbIsAdmin(uid).then((ok) => {
+      if (!mounted) return;
+      setIsAdmin(ok);
+      if (ok && window.location.hash === "#admin") setView("admin");
+    });
+    return () => { mounted = false; };
+  }, [uid]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!isAdmin) { setAdminMechIds({}); setAdminDrivers([]); setAdminMechIdsLoaded(false); return; }
     dbLoadAllMechanicIds().then((rows) => {
       const map = {};
       for (const r of rows) map[r.id] = r;
@@ -197,43 +245,55 @@ export default function App() {
       setAdminMechIdsLoaded(true);
     });
     dbLoadAllDrivers().then(setAdminDrivers);
-  }, [adminSession]);
+  }, [isAdmin]);
 
   const adminLogin = async () => {
     setAdminError(""); setAdminBusy(true);
     const { data, error } = await supabase.auth.signInWithPassword({ email: adminEmail, password: adminPassword });
+    if (error) { setAdminBusy(false); setAdminError(error.message); return; }
+    const ok = await dbIsAdmin(data.user.id);
     setAdminBusy(false);
-    if (error) { setAdminError(error.message); return; }
-    setAdminSession(data.session);
     setAdminPassword("");
+    if (!ok) {
+      await supabase.auth.signOut();
+      setAdminError("This account is not an admin.");
+      return;
+    }
+    setIsAdmin(true);
     setView("admin");
   };
   const adminLogout = async () => {
-    await supabase.auth.signOut();
-    setAdminSession(null);
-    setView("landing");
+    await logout();
+  };
+  /* Save a listing. If the database refuses, put the old one back. */
+  const saveMechanic = async (updated, before) => {
+    setMechanics((list) => list.map((x) => (x.id === updated.id ? updated : x)));
+    const res = await dbUpdateMechanic(updated);
+    if (!res.ok) {
+      if (before) setMechanics((list) => list.map((x) => (x.id === before.id ? before : x)));
+      alert(t("Couldn't save — check your connection and try again.", "ማስቀመጥ አልተቻለም — ግንኙነትዎን ያረጋግጡ።"));
+    }
+    return res.ok;
   };
   const setMechVerified = (m, verified) => {
     const updated = { ...m, verified, licensePending: false };
-    setMechanics(mechanics.map((x) => (x.id === m.id ? updated : x)));
-    dbUpsert("mechanics", updated);
+    saveMechanic(updated, m);
   };
   const toggleAvailable = () => {
-    const mine = mechanics.find((m) => m.id === user.id) || user;
-    const updated = { ...mine, available: mine.available === false ? true : false };
-    setMechanics(mechanics.map((x) => (x.id === updated.id ? updated : x)));
+    const mine = mechanics.find((m) => m.id === user.id);
+    if (!mine) return;
+    const updated = { ...mine, available: mine.available === false };
     setUser({ ...user, available: updated.available });
-    dbUpsert("mechanics", updated, updated.owner_id);
+    saveMechanic(updated, mine);
   };
   const deleteMechanic = (m) => {
     if (!window.confirm(`Remove ${m.name} from the platform? This can't be undone.`)) return;
     setMechanics(mechanics.filter((x) => x.id !== m.id));
-    dbDelete("mechanics", m.id);
+    dbDeleteMechanic(m.id);
   };
   const toggleSuspend = (m) => {
     const updated = { ...m, suspended: !m.suspended };
-    setMechanics(mechanics.map((x) => (x.id === m.id ? updated : x)));
-    dbUpsert("mechanics", updated, updated.owner_id);
+    saveMechanic(updated, m);
   };
   const deleteDriverAccount = (d) => {
     if (!window.confirm(`Remove ${d.name}'s account from the platform? This can't be undone.`)) return;
@@ -293,7 +353,7 @@ export default function App() {
       if (i === -1) return [mech, ...prev];
       const copy = [...prev]; copy[i] = mech; return copy;
     });
-    setUser({ role: "mechanic", ...mech, ...(privateIds || {}) });
+    setUser({ role: "mechanic", ownerId, ...mech, ...(privateIds || {}) });
     setMechLoginEmail(""); setMechLoginPassword("");
     setView("mechHome");
   };
@@ -355,15 +415,26 @@ export default function App() {
     setFormErrors({});
   };
 
-  const logout = () => { setUser(null); setActive(null); setView("landing"); };
+  /* End the real session too, not just the screen, and drop private data. */
+  const logout = async () => {
+    setUser(null); setActive(null); setView("landing");
+    if (!hasSupabase) return;
+    setMechanics([]); setRequests([]); setHistory([]); setIsAdmin(false);
+    clearState();
+    const { error } = await supabase.auth.signOut();
+    if (error) await supabase.auth.signOut({ scope: "local" });
+  };
   const toggleFavorite = (mechId) => {
     const favs = user.favorites || [];
     const nextFavs = favs.includes(mechId) ? favs.filter((id) => id !== mechId) : [...favs, mechId];
     const updatedUser = { ...user, favorites: nextFavs };
     setUser(updatedUser);
     if (hasSupabase && user.ownerId) {
-      const { role, ownerId, ...driverData } = updatedUser; // eslint-disable-line no-unused-vars
-      dbUpsertDriver(user.id, user.ownerId, driverData);
+      /* Start from the stored profile: ID details are not kept in the
+         browser, so saving our copy would erase them. */
+      dbLoadDriverByOwner(user.ownerId).then((current) => {
+        if (current) dbUpdateDriver(user.id, { ...current, favorites: nextFavs });
+      });
     }
   };
 
@@ -377,24 +448,24 @@ export default function App() {
   };
   const deleteMyMechanicAccount = async () => {
     if (!window.confirm(t("Delete your mechanic account? This removes your listing and ID documents permanently and can't be undone.", "የመካኒክ መለያዎን ይሰርዙ? ይህ ሊቀለበስ አይችልም።"))) return;
+    const res = await dbDeleteMechanic(user.id);
+    if (!res.ok) { alert(t("Couldn't delete your account. Please try again.", "መለያዎን መሰረዝ አልተቻለም። እንደገና ይሞክሩ።")); return; }
     setMechanics(mechanics.filter((x) => x.id !== user.id));
-    dbDelete("mechanics", user.id);
-    if (hasSupabase) await supabase.auth.signOut();
-    setUser(null); setView("landing");
+    await logout();
   };
   const deleteMyDriverAccount = async () => {
     if (!window.confirm(t("Delete your account? This removes your profile and ID documents permanently and can't be undone.", "መለያዎን ይሰርዙ? ይህ ሊቀለበስ አይችልም።"))) return;
-    dbDeleteDriver(user.id);
-    if (hasSupabase) await supabase.auth.signOut();
-    setUser(null); setActive(null); setView("landing");
+    const res = await dbDeleteDriver(user.id);
+    if (!res.ok) { alert(t("Couldn't delete your account. Please try again.", "መለያዎን መሰረዝ አልተቻለም። እንደገና ይሞክሩ።")); return; }
+    await logout();
   };
 
   const cancelRequest = () => {
     if (!window.confirm(t("Cancel this request?", "ይህን ጥያቄ ይሰርዙ?"))) return;
-    const mine = requests.find((r) => (r.phone === user?.phone || r.email === user?.email) && r.problem === active?.problem);
+    const mine = requests.find((r) => r.id === active?.requestId);
     if (mine) {
       setRequests(requests.filter((x) => x.id !== mine.id));
-      rpcCancelRequest(mine.id);
+      rpcCancelRequest(mine.id).then((res) => { if (!res.ok) alert(t("Couldn't cancel — check your connection and try again.", "መሰረዝ አልተቻለም — ግንኙነትዎን ያረጋግጡ።")); });
     }
     setActive(null); setPaid(null); setRated(false);
     setView("driverProblem");
@@ -450,7 +521,7 @@ export default function App() {
     const mine = requests.filter((r) => (r.phone === user.phone || r.email === user.email) && r.status === "open" && r.id !== exceptId);
     if (mine.length === 0) return;
     setRequests((prev) => prev.filter((r) => !mine.some((m2) => m2.id === r.id)));
-    mine.forEach((r) => rpcCancelRequest(r.id));
+    /* The database clears a driver's older open request by itself. */
   };
 
   const requestsRef = useRef(requests);
@@ -574,13 +645,14 @@ export default function App() {
                 return;
               }
               ownerId = data.user?.id ?? data.session?.user?.id ?? null;
-              const r = ownerId ? await dbUpsertDriver(id, ownerId, driverData) : { ok: true };
+              const r = ownerId ? await dbInsertDriver(id, ownerId, driverData) : { ok: true };
               setMechBusy(false);
               if (!r.ok) {
                 setFormErrors({ mechPassword: t("Your account was created, but saving your profile failed. Check your inbox for a confirmation link, or ask the site owner to disable 'Confirm email' in Supabase Auth settings for the pilot.", "መለያዎ ተፈጥሯል፣ ነገር ግን ማስቀመጥ አልተሳካም። እባክዎ ኢሜይልዎን ያረጋግጡ።") });
                 return;
               }
             }
+            setLoadKey((k) => k + 1);
             setUser({ role: "driver", id, ownerId, ...driverData });
             setProblem(null); setActive(null); setLockedMech(null); setPaid(null); setRated(false);
             setView("driverProblem");
@@ -713,8 +785,8 @@ export default function App() {
             };
             if (hasSupabase) {
               setMechBusy(true);
-              const r1 = await dbUpsert("mechanics", me, ownerId);
-              const r2 = ownerId ? await dbUpsertMechanicId(id, ownerId, privateIds) : { ok: true };
+              const r1 = await dbInsertMechanic(me, ownerId);
+              const r2 = r1.ok && ownerId ? await dbInsertMechanicId(id, ownerId, privateIds) : { ok: true };
               setMechBusy(false);
               if (!r1.ok || !r2.ok) {
                 const isDupPhone = r1.error?.message?.includes("mechanics_unique_phone");
@@ -729,8 +801,9 @@ export default function App() {
                 return;
               }
             }
+            setLoadKey((k) => k + 1);
             setMechanics([me, ...mechanics]);
-            setUser({ role: "mechanic", ...me, ...privateIds });
+            setUser({ role: "mechanic", ownerId, ...me, ...(hasSupabase ? {} : privateIds) });
             setView("mechHome");
           }}>{mechBusy ? t("Creating account…", "መለያ በመፍጠር ላይ…") : t("Go to my dashboard", "ወደ ዳሽቦርዴ")}</Btn>
         </Card>
@@ -739,7 +812,7 @@ export default function App() {
 
   /* ═══ DRIVER: PROBLEM + LOCATION + SOS + HISTORY ═══ */
   if (view === "driverProblem") {
-    const myHistory = history.filter((h) => h.driverPhone === user.phone);
+    const myHistory = history.filter((h) => (hasSupabase ? h.driverOwner === user.ownerId : h.driverPhone === user.phone));
     const lastMech = myHistory[0] && mechanics.find((m) => m.id === myHistory[0].mechId);
     return (
       <Shell {...shellProps}>
@@ -750,19 +823,20 @@ export default function App() {
 
         <button onClick={guardedClick(async () => {
           setProblem("idk");
-          const reqId = Date.now();
+          let reqId = Date.now();
           const req = { id: reqId, driver: user.name, phone: user.phone, email: user.email, problem: "idk", area: driverArea, pos: driverPos, note: "SOS", time: t("just now", "አሁን"), status: "open", sos: true };
           clearMyOtherOpenRequests(reqId);
-          const res = await dbUpsert("requests", req, user.ownerId);
+          const res = await rpcCreateRequest(req);
           if (!res.ok) {
             alert(res.error?.message?.includes("wait a moment")
               ? t("Please wait a moment before requesting again.", "እባክዎ ትንሽ ይጠብቁ እና እንደገና ይሞክሩ።")
               : t("Couldn't send your request — check your connection and try again.", "ጥያቄውን መላክ አልተቻለም — ግንኙነትዎን ያረጋግጡ።"));
             return;
           }
+          if (res.data) { reqId = res.data; req.id = reqId; }
           setActive({ id: reqId, requestId: reqId, sos: true, mech: null, status: "broadcast", mechPos: null, problem: "idk", price: null });
           setPaid(null); setRated(false);
-          setRequests([req, ...requests]);
+          setRequests((list) => [req, ...list.filter((x) => x.id !== reqId && (!hasSupabase || x.status !== "open"))]);
           setView("driverTrack");
         })}
           className="w-full mb-4 rounded-2xl p-4 text-white font-extrabold text-lg flex items-center justify-center gap-2 animate-pulse"
@@ -801,7 +875,7 @@ export default function App() {
             <h3 className="font-extrabold mb-2" style={{ color: INK }}><History size={15} className="inline -mt-0.5 mr-1" /> {t("My job history", "የስራ ታሪኬ")}</h3>
             {hasSupabase && user.ownerId && (
               <div className="mb-4 flex flex-wrap gap-2">
-                <Btn sm variant="outline" onClick={() => exportMyData(user, `getmech-driver-${user.id}.json`)}><Download size={14} className="inline -mt-0.5 mr-1" /> {t("Export my data", "መረጃዬን አውርድ")}
+                <Btn sm variant="outline" onClick={async () => exportMyData((await dbLoadDriverByOwner(user.ownerId)) || user, `getmech-driver-${user.id}.json`)}><Download size={14} className="inline -mt-0.5 mr-1" /> {t("Export my data", "መረጃዬን አውርድ")}
                 </Btn>
                 <Btn sm variant="red" onClick={deleteMyDriverAccount}>
                   {t("Delete my account", "መለያዬን ሰርዝ")}
@@ -849,7 +923,7 @@ export default function App() {
                 <Btn full variant="red" disabled={!reportText.trim()} onClick={() => {
                   const updated = { ...reportingJob, disputed: true, disputeNote: reportText.trim(), disputeBy: user.role };
                   setHistory(history.map((h) => (h.id === updated.id ? updated : h)));
-                  rpcReportJob(reportingJob.id, reportText.trim(), user.role);
+                  rpcReportJob(reportingJob.id, reportText.trim());
                   setReportingJob(null); setReportText("");
                 }}>{t("Submit report", "ሪፖርት አስገባ")}</Btn>
               </div>
@@ -916,19 +990,20 @@ export default function App() {
                   {problem === "idk" && <div className="text-[11px] text-gray-400">{t("diagnosis fee", "የምርመራ ክፍያ")}</div>}
                 </div>
                 <Btn onClick={guardedClick(async () => {
-                  const reqId = Date.now();
+                  let reqId = Date.now();
                   const req = { id: reqId, driver: user.name, phone: user.phone, email: user.email, problem, area: driverArea, pos: driverPos, mechId: m.id, note: note || "—", time: t("just now", "አሁን"), status: "open", sos: false, photoUrl: photo };
                   clearMyOtherOpenRequests(reqId);
-                  const res = await dbUpsert("requests", req, user.ownerId);
+                  const res = await rpcCreateRequest(req);
                   if (!res.ok) {
                     alert(res.error?.message?.includes("wait a moment")
                       ? t("Please wait a moment before requesting again.", "እባክዎ ትንሽ ይጠብቁ እና እንደገና ይሞክሩ።")
                       : t("Couldn't send your request — check your connection and try again.", "ጥያቄውን መላክ አልተቻለም — ግንኙነትዎን ያረጋግጡ።"));
                     return;
                   }
+                  if (res.data) { reqId = res.data; req.id = reqId; }
                   setActive({ id: reqId, requestId: reqId, sos: false, mech: m, status: "requested", mechPos: null, problem, price: estPrice(m, problem, m.dist), note });
                   setPaid(null); setRated(false);
-                  setRequests([req, ...requests]);
+                  setRequests((list) => [req, ...list.filter((x) => x.id !== reqId && (!hasSupabase || x.status !== "open"))]);
                   setLockedMech(null);
                   setView("driverTrack");
                 })}>{t("Request", "ጠይቅ")}</Btn>
@@ -1047,11 +1122,11 @@ export default function App() {
                         setRated(true);
                         const nextRating = Math.round(((m.rating * m.jobs + pendingRating) / (m.jobs + 1)) * 10) / 10;
                         setMechanics(mechanics.map((x) => (x.id === m.id ? { ...x, rating: nextRating, jobs: x.jobs + 1 } : x)));
-                        const r1 = await rpcSubmitMechanicRating(m.id, pendingRating);
                         const job = { id: Date.now(), driverPhone: user.phone, driverName: user.name, mechId: m.id, mechName: m.name, problem: active.problem, price: active.price ?? "—", rating: pendingRating, review: reviewText.trim() || null, pay: paid, date: formatDate() };
-                        setHistory([job, ...history]);
-                        const r2 = await rpcInsertJob(job);
-                        if (!r1.ok || !r2.ok) alert(t("Your review may not have saved — please check your connection.", "ግምገማዎ ላይቀመጥ ይችላል — ግንኙነትዎን ያረጋግጡ።"));
+                        const res = await rpcSubmitReview(active.requestId, job);
+                        const savedJob = res.data || job;
+                        if (res.ok) setHistory((list) => [savedJob, ...list.filter((x) => x.id !== savedJob.id)]);
+                        else alert(t("Your review may not have saved — please check your connection.", "ግምገማዎ ላይቀመጥ ይችላል — ግንኙነትዎን ያረጋግጡ።"));
                         setPendingRating(null); setReviewText("");
                       })}>{t("Submit review", "ግምገማ አስገባ")}</Btn>
                     </div>
@@ -1160,6 +1235,9 @@ export default function App() {
                         const updated = { ...r, status: "accepted", by: user.id, stage: "accepted" };
                         setRequests(requests.map((x) => x.id === r.id ? updated : x));
                         const res = await rpcAcceptRequest(r.id, user.id);
+                        if (res.ok && res.data) {
+                          setRequests((list) => list.map((x) => (x.id === r.id ? { ...x, ...res.data } : x)));
+                        }
                         if (!res.ok) {
                           setRequests(requests); // revert optimistic update
                           alert(t("Couldn't accept — it may have just been taken by someone else.", "መቀበል አልተቻለም — ምናልባት በሌላ ሰው ተይዟል።"));
@@ -1189,9 +1267,11 @@ export default function App() {
                           if (!res.ok) { setRequests(requests); alert(t("Couldn't update — check your connection and try again.", "ማዘመን አልተቻለም — ግንኙነትዎን ያረጋግጡ።")); }
                         }}><MapPin size={15} className="inline -mt-0.5 mr-1" /> {t("Arrived", "ደርሻለሁ")}</Btn>}
                         {r.stage === "arrived" && <Btn sm variant="orange" onClick={guardedClick(() => {
-                          setRequests(requests.filter((x) => x.id !== r.id));
-                          rpcCompleteRequest(r.id, user.id);
                           setRateDriver(r);
+                          rpcCompleteRequest(r.id, user.id).then((res) => {
+                            if (res.ok) setRequests((list) => list.filter((x) => x.id !== r.id));
+                            else alert(t("Couldn't update — check your connection and try again.", "ማዘመን አልተቻለም — ግንኙነትዎን ያረጋግጡ።"));
+                          });
                         })}><CheckCircle2 size={15} className="inline -mt-0.5 mr-1" /> {t("Complete", "ጨርስ")}</Btn>}
                       </div>
                     </div>
@@ -1222,9 +1302,10 @@ export default function App() {
                     className="w-full rounded-xl border-2 px-3 py-2 text-sm" style={{ borderColor: "var(--border-soft)" }} />
                   <Btn full onClick={guardedClick(async () => {
                     const job = { id: Date.now(), driverPhone: rateDriver.phone, driverName: rateDriver.driver, mechId: user.id, mechName: user.name, problem: rateDriver.problem, price: "—", rating: mechPendingRating, review: mechReviewText.trim() || null, pay: "—", date: formatDate() };
-                    setHistory([job, ...history]);
-                    const res = await rpcInsertJob(job);
-                    if (!res.ok) alert(t("Your review may not have saved — please check your connection.", "ግምገማዎ ላይቀመጥ ይችላል — ግንኙነትዎን ያረጋግጡ።"));
+                    const res = await rpcSubmitReview(rateDriver.id, job);
+                    const savedJob = res.data || job;
+                    if (res.ok) setHistory((list) => [savedJob, ...list.filter((x) => x.id !== savedJob.id)]);
+                    else alert(t("Your review may not have saved — please check your connection.", "ግምገማዎ ላይቀመጥ ይችላል — ግንኙነትዎን ያረጋግጡ።"));
                     setRateDriver(null);
                     setMechPendingRating(null); setMechReviewText("");
                   })}>{t("Submit review", "ግምገማ አስገባ")}</Btn>
@@ -1247,7 +1328,7 @@ export default function App() {
                 <Btn full variant="red" disabled={!reportText.trim()} onClick={() => {
                   const updated = { ...reportingJob, disputed: true, disputeNote: reportText.trim(), disputeBy: user.role };
                   setHistory(history.map((h) => (h.id === updated.id ? updated : h)));
-                  rpcReportJob(reportingJob.id, reportText.trim(), user.role);
+                  rpcReportJob(reportingJob.id, reportText.trim());
                   setReportingJob(null); setReportText("");
                 }}>{t("Submit report", "ሪፖርት አስገባ")}</Btn>
               </div>
@@ -1273,7 +1354,7 @@ export default function App() {
                       return updatedMe;
                     });
                     setMechanics(next);
-                    if (updatedMe) dbUpsert("mechanics", updatedMe);
+                    if (updatedMe) dbUpdateMechanic(updatedMe);
                   }}
                   className="w-full rounded-lg border px-2 py-1.5" style={{ borderColor: "var(--border-soft)" }} />
                 <span className="text-gray-400">ETB</span>
@@ -1288,7 +1369,7 @@ export default function App() {
                       return updatedMe;
                     });
                     setMechanics(next);
-                    if (updatedMe) dbUpsert("mechanics", updatedMe);
+                    if (updatedMe) dbUpdateMechanic(updatedMe);
                   }} />
                 {t("negotiable", "ሊደራደር")}
               </label>
@@ -1304,7 +1385,7 @@ export default function App() {
                         return updatedMe;
                       });
                       setMechanics(next);
-                      if (updatedMe) dbUpsert("mechanics", updatedMe);
+                      if (updatedMe) dbUpdateMechanic(updatedMe);
                     }}
                     className="w-14 rounded border px-1 py-0.5" style={{ borderColor: "var(--border-soft)" }} />
                 </div>
@@ -1392,9 +1473,8 @@ export default function App() {
                 pos: mechGpsPos || { lat: AREAS[area].lat + 0.001, lng: AREAS[area].lng + 0.001 },
                 towPerKm: Number(towPerKm) || 100, services, neg: mechNeg,
               };
-              setMechanics(mechanics.map((x) => (x.id === updated.id ? updated : x)));
               setUser({ ...user, area, photo: mechPhoto, towPerKm: updated.towPerKm, services, neg: mechNeg });
-              dbUpsert("mechanics", updated, updated.owner_id);
+              saveMechanic(updated, mine);
               setView("mechHome");
             }}>{t("Save changes", "ለውጦችን አስቀምጥ")}</Btn>
           </div>
@@ -1754,7 +1834,7 @@ export default function App() {
               <div className="space-y-2 mb-6">
                 {requests.map((r) => (
                   <div key={r.id} className="rounded-xl border-2 p-3 bg-white text-xs" style={{ borderColor: "var(--border)" }}>
-                    <b>{r.name}</b> · {r.phone || r.email} · {pGet(r.problem)?.icon} {pName(r.problem)} · {r.area}
+                    <b>{r.driver}</b> · {r.phone || r.email} · {pGet(r.problem)?.icon} {pName(r.problem)} · {r.area}
                     {r.sos && <span className="ml-1 font-bold" style={{ color: RED }}><AlertTriangle size={15} className="inline -mt-0.5 mr-1" /> SOS</span>}
                   </div>
                 ))}
